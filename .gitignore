@@ -1,0 +1,25 @@
+# Build / tool caches
+.cache/
+bin/
+dist/
+node_modules/
+# Local secrets and runtime data (never commit)
+.env
+.data/
+.e2e/
+# Captures
+.screenshots/
+.captures/
+# Local env variants (keep the committed examples)
+.env.*
+!.env.example
+# Test and coverage output
+*.test
+*.out
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/

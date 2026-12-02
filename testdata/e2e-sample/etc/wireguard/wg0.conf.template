@@ -1,0 +1,13 @@
+# Sample WireGuard config template for the QSafe e2e test.
+# scripts/e2e.sh copies the sample tree to a temporary directory, writes this
+# file there as wg0.conf and replaces the placeholder below with a freshly
+# generated random FAKE key (32 random bytes, base64). No key is committed.
+# The e2e run then proves the generated value is never collected or sent.
+[Interface]
+Address = 10.8.0.1/24
+ListenPort = 51820
+PrivateKey = __QSAFE_E2E_FAKE_KEY__
+
+[Peer]
+PublicKey = c2FtcGxlLXBlZXItcHVibGljLWtleS1ub3QtcmVhbCE=
+AllowedIPs = 10.8.0.2/32

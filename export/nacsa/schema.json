@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qsafe/export/nacsa/placeholder",
+  "title": "QSafe NACSA export (PLACEHOLDER - NACSA form not yet obtained; unofficial self-assessment aid)",
+  "description": "TODO: every field is provisional and must be replaced with the definition from NACSA's published form. Output is an unofficial self-assessment aid, not a NACSA form, submission or certification; verify it before submitting anything to NACSA.",
+  "type": "object",
+  "required": ["form_version", "organisation", "entries"],
+  "properties": {
+    "form_version": {"type": "string", "description": "TODO"},
+    "organisation": {"type": "string", "description": "TODO"},
+    "sector_code": {"type": "string", "description": "TODO"},
+    "contact_email": {"type": "string", "description": "TODO"},
+    "reported_at": {"type": "string", "description": "TODO"},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "system": {"type": "string", "description": "TODO"},
+          "owner": {"type": "string", "description": "TODO"},
+          "algorithm": {"type": "string", "description": "TODO"},
+          "key_size_or_params": {"type": "string", "description": "TODO"},
+          "usage": {"type": "string", "description": "TODO"},
+          "quantum_risk": {"type": "string", "description": "TODO"},
+          "migration_plan": {"type": "string", "description": "TODO"}
+        }
+      }
+    }
+  }
+}

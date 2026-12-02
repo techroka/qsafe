@@ -1,0 +1,56 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:5b6f7c1e-3d2a-4c55-9a51-0d6c2b8f4a11",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-30T10:00:00Z",
+    "tools": {"components": [{"type": "application", "author": "anchore", "name": "syft", "version": "1.38.0"}]},
+    "component": {"bom-ref": "af63bd4c8601b7f1", "type": "file", "name": "/scan"}
+  },
+  "components": [
+    {
+      "bom-ref": "pkg:pypi/cryptography@41.0.0?package-id=1a2b3c4d5e6f7081",
+      "type": "library",
+      "name": "cryptography",
+      "version": "41.0.0",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "cpe": "cpe:2.3:a:cryptography_project:cryptography:41.0.0:*:*:*:*:python:*:*",
+      "purl": "pkg:pypi/cryptography@41.0.0",
+      "properties": [
+        {"name": "syft:package:foundBy", "value": "python-package-cataloger"},
+        {"name": "syft:package:language", "value": "python"},
+        {"name": "syft:package:type", "value": "python"},
+        {"name": "syft:location:0:path", "value": "/app/requirements.txt"}
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/requests@2.31.0?package-id=2b3c4d5e6f708192",
+      "type": "library",
+      "name": "requests",
+      "version": "2.31.0",
+      "purl": "pkg:pypi/requests@2.31.0",
+      "properties": [
+        {"name": "syft:package:foundBy", "value": "python-package-cataloger"},
+        {"name": "syft:location:0:path", "value": "/app/requirements.txt"}
+      ]
+    },
+    {
+      "bom-ref": "pkg:pypi/pyopenssl@23.2.0?package-id=3c4d5e6f708192a3",
+      "type": "library",
+      "name": "pyOpenSSL",
+      "version": "23.2.0",
+      "purl": "pkg:pypi/pyopenssl@23.2.0",
+      "properties": [
+        {"name": "syft:package:foundBy", "value": "python-package-cataloger"},
+        {"name": "syft:location:0:path", "value": "/app/requirements.txt"}
+      ]
+    },
+    {
+      "bom-ref": "file-requirements",
+      "type": "file",
+      "name": "/app/requirements.txt"
+    }
+  ]
+}
