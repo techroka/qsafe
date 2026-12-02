@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="docs/assets/qsafe-banner.png" alt="QSafe: post-quantum readiness for the systems you run" width="640">
-</p>
+<img src="docs/assets/qsafe-banner.png" alt="QSafe: post-quantum readiness for the systems you run" width="100%">
 
 # QSafe
 
