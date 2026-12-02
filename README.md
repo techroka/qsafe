@@ -72,6 +72,20 @@ Project documents: [CONTRIBUTING.md](CONTRIBUTING.md) ·
 | `web/` | Dashboard (Vite + React + TypeScript), built separately |
 | `docs/` | Architecture overview and revision log |
 
+## What QSafe covers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/client-coverage-dark.png">
+  <img src="docs/assets/client-coverage-light.png" alt="Where QSafe looks in your environment: VPN gateways and, when enabled, public TLS endpoints at the edge; SSH, keys and certificates, software libraries and crypto files on every host running the agent; application dependencies, known CVEs and shipped crypto config, tagged per app and owner; Zeek traffic logs when enabled. Everything goes to your own QSafe server. Source code analysis, mobile apps, SaaS, cloud KMS, HSMs and database encryption are not covered yet." width="100%">
+</picture>
+
+### From scan to risk report
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/coverage-dark.png">
+  <img src="docs/assets/coverage-light.png" alt="What QSafe covers: it looks at SSH, VPN, keys and certificates, software libraries and known CVEs on the host, plus TLS endpoints and Zeek traffic logs on the network when enabled; runs them through a private-key guard, a signed job, ingest and the normaliser into a CycloneDX 1.6 CBOM; and classifies each component as quantum-vulnerable, quantum-weakened, quantum-resistant, PQC, PQC hybrid or unknown." width="100%">
+</picture>
+
 ## Prerequisites
 
 * Docker (with the compose plugin). Images used: `postgres:16-alpine`,
