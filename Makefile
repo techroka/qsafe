@@ -12,8 +12,12 @@ GO_IMAGE := golang:1.25-bookworm
 DOCKER_GO = docker run --rm --network host -u $(shell id -u):$(shell id -g) \
 	-v "$(CURDIR)":/src -w /src -e HOME=/tmp \
 	-e GOCACHE=/src/.cache/go-build -e GOMODCACHE=/src/.cache/gomod \
-	-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -e QSAFE_TEST_DATABASE_URL \
+	-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -e GOOS -e GOARCH -e QSAFE_TEST_DATABASE_URL \
 	$(GO_IMAGE)
+
+# build targets the host so bin/qsafe runs here even when compiled in docker.
+HOST_GOOS   := $(shell uname -s | tr A-Z a-z)
+HOST_GOARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 
 ifneq ($(shell command -v go 2>/dev/null),)
 GO    := go
@@ -27,24 +31,46 @@ endif
 -include .env
 QSAFE_DATABASE_URL ?= postgres://qsafe:qsafe-dev-password@127.0.0.1:55432/qsafe?sslmode=disable
 export QSAFE_DATABASE_URL QSAFE_S3_ENDPOINT QSAFE_S3_REGION QSAFE_S3_BUCKET QSAFE_S3_ACCESS_KEY \
-	QSAFE_S3_SECRET_KEY QSAFE_BLOB_DIR QSAFE_INGEST_ADDR QSAFE_PG_USER QSAFE_PG_PASSWORD QSAFE_PG_DB
+	QSAFE_S3_SECRET_KEY QSAFE_BLOB_DIR QSAFE_INGEST_ADDR QSAFE_PG_USER QSAFE_PG_PASSWORD QSAFE_PG_DB QSAFE_ADMIN_TOKEN
 
 # WEB=0 skips the npm steps in test/lint.
 WEB ?= 1
 
 GO_FILES = $(shell find . -path ./.cache -prune -o -path ./web -prune -o -path ./node_modules -prune -o -name '*.go' -print)
 
-# Agent version recorded in network-scan audit log lines.
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# make install copies bin/qsafe to $(PREFIX)/bin, e.g. PREFIX=/usr/local.
+PREFIX ?= $(HOME)/.local
 
-.PHONY: help build dev up down migrate ingest test test-integration lint fmt e2e check-spdx check-dco
+# Agent version recorded in network-scan audit log lines.
+# Builds from uncommitted code get a UTC build time, e.g. edcdaa8-dirty+20261204.101500.
+GIT_DESC := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(GIT_DESC)$(if $(filter %-dirty,$(GIT_DESC)),+$(shell date -u +%Y%m%d.%H%M%S))
+
+.PHONY: help build dist install uninstall dev up down migrate ingest test test-integration lint fmt e2e check-spdx check-dco
 
 help: ## Show targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-18s %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(firstword $(MAKEFILE_LIST)) | awk -F':.*?## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
-build: ## Build bin/qsafe-agent, bin/qsafe-ingest, bin/qsafe-migrate (static)
+build: ## Build bin/qsafe (static)
 	@mkdir -p bin .cache
-	CGO_ENABLED=0 $(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/ ./cmd/...
+	CGO_ENABLED=0 GOOS=$(HOST_GOOS) GOARCH=$(HOST_GOARCH) $(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/qsafe ./cmd/qsafe
+
+dist: ## Server release files in dist/: qsafe_linux_amd64, qsafe_linux_arm64, SHA256SUMS, install.sh
+	@mkdir -p dist .cache
+	@for arch in amd64 arm64; do \
+		echo "building dist/qsafe_linux_$$arch"; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/qsafe_linux_$$arch ./cmd/qsafe || exit 1; \
+	done
+	install -m 0755 scripts/install.sh dist/install.sh
+	cd dist && shasum -a 256 qsafe_linux_* > SHA256SUMS && cat SHA256SUMS
+
+install: build ## Install qsafe into $(PREFIX)/bin (default ~/.local/bin)
+	@mkdir -p "$(PREFIX)/bin"
+	install -m 0755 bin/qsafe "$(PREFIX)/bin/qsafe"
+	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "note: $(PREFIX)/bin is not on PATH";; esac
+
+uninstall: ## Remove $(PREFIX)/bin/qsafe
+	rm -f "$(PREFIX)/bin/qsafe"
 
 up: ## Start Postgres + SeaweedFS S3 (127.0.0.1 only) and wait for health
 	$(COMPOSE) up -d --wait
@@ -55,10 +81,10 @@ down: ## Stop the qsafe-dev compose project (keeps volumes)
 	$(COMPOSE) down
 
 migrate: build ## Apply database migrations
-	./bin/qsafe-migrate up
+	./bin/qsafe migrate up
 
 ingest: build ## Run the ingest API on 127.0.0.1:8080 (foreground)
-	./bin/qsafe-ingest serve
+	./bin/qsafe ingest serve
 
 test: ## Go unit tests (+ web tests if web/ exists)
 	@mkdir -p .cache

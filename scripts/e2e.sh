@@ -5,7 +5,7 @@
 #
 #  1. starts the qsafe-dev compose project (Postgres + SeaweedFS S3) if it is not running
 #  2. applies migrations
-#  3. starts qsafe-ingest on 127.0.0.1:8080 (PID recorded in .e2e/ingest.pid)
+#  3. starts qsafe ingest on 127.0.0.1:8080 (PID recorded in .e2e/ingest.pid)
 #  4. creates an agent identity under .e2e/, registers its public key
 #  5. copies testdata/e2e-sample to .e2e/sample, writing wg0.conf from its
 #     template with a FAKE WireGuard PrivateKey generated at runtime (random
@@ -47,6 +47,7 @@ FAILURES=0
 
 log() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*"; FAILURES=$((FAILURES + 1)); }
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 psql_q() { "${COMPOSE[@]}" exec -T postgres psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 "$@"; }
 
 cleanup() {
@@ -67,9 +68,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for b in qsafe-agent qsafe-ingest qsafe-migrate; do
-  [ -x "bin/$b" ] || { echo "bin/$b missing: run 'make build' first"; exit 1; }
-done
+[ -x bin/qsafe ] || { echo "bin/qsafe missing: run 'make build' first"; exit 1; }
 
 log "sample tree with a runtime-generated FAKE WireGuard key"
 FAKE_WG_KEY="$(head -c 32 /dev/urandom | base64)"
@@ -91,13 +90,13 @@ fi
 "${COMPOSE[@]}" ps --format '{{.Name}}  {{.Status}}  {{.Ports}}'
 
 log "migrate"
-./bin/qsafe-migrate up
+./bin/qsafe migrate up
 
 log "ingest on $ADDR"
 if curl -s -o /dev/null --max-time 2 "http://$ADDR/healthz"; then
   echo "something is already listening on $ADDR; refusing to continue"; exit 1
 fi
-./bin/qsafe-ingest serve -addr "$ADDR" >"$E2E/ingest.log" 2>&1 &
+./bin/qsafe ingest serve -addr "$ADDR" >"$E2E/ingest.log" 2>&1 &
 INGEST_PID=$!
 sleep 0.3
 INGEST_CMD="$(ps -p "$INGEST_PID" -o args= 2>/dev/null || true)"
@@ -111,22 +110,22 @@ curl -s "http://$ADDR/healthz"; echo
 grep -E 'S3|local directory|listening' "$E2E/ingest.log" | sed 's/^/  ingest: /' || true
 
 log "agent identity + registration"
-ID_OUT="$(./bin/qsafe-agent identity -identity "$E2E/agent_ed25519.pem")"
+ID_OUT="$(./bin/qsafe agent identity -identity "$E2E/agent_ed25519.pem")"
 AGENT_ID="$(sed -n 's/^agent_id=//p' <<<"$ID_OUT")"
 PUB="$(sed -n 's/^public_key=//p' <<<"$ID_OUT")"
-./bin/qsafe-ingest register-agent -public-key "$PUB" -name e2e-agent
+printf '%s\n' "$ID_OUT" | ./bin/qsafe ingest register-agent e2e-demo-agent
 
 log "agent scan of $SAMPLE"
 GRYPE_FLAG=()
 [ "${E2E_GRYPE:-0}" = 1 ] && GRYPE_FLAG=(-grype)
-./bin/qsafe-agent scan -root "$SAMPLE" -identity "$E2E/agent_ed25519.pem" -ingest-url "http://$ADDR" \
-  -org "Example Org" -host e2e-host -app e2e-payments -owner platform-team -env dev \
-  -out "$E2E/job.json" "${GRYPE_FLAG[@]}" >"$E2E/response.json"
+./bin/qsafe agent scan -root "$SAMPLE" -identity "$E2E/agent_ed25519.pem" -ingest-url "http://$ADDR" \
+  -org "Demo Org" -host e2e-demo-host -app e2e-demo-payments -owner platform-team -env dev \
+  -out "$E2E/job.json" ${GRYPE_FLAG[@]+"${GRYPE_FLAG[@]}"} >"$E2E/response.json"
 python3 -m json.tool "$E2E/response.json"
 JOB_ID="$(python3 -I "$ROOT/scripts/e2e_report.py" field job_id "$E2E/response.json")"
 
 log "replay of the same signed job (expect HTTP 409)"
-if ./bin/qsafe-agent submit -file "$E2E/job.json" -identity "$E2E/agent_ed25519.pem" -ingest-url "http://$ADDR" >"$E2E/replay.txt" 2>&1; then
+if ./bin/qsafe agent submit -file "$E2E/job.json" -identity "$E2E/agent_ed25519.pem" -ingest-url "http://$ADDR" >"$E2E/replay.txt" 2>&1; then
   fail "replayed job was accepted"
 fi
 cat "$E2E/replay.txt"
@@ -152,7 +151,7 @@ echo "CORS for dashboard origin: ${CORS:-<missing>}"
 
 log "private key check (sample wg0.conf contains a runtime-generated FAKE PrivateKey)"
 echo "occurrences of the fake key in the sample input:   $(grep -c "$FAKE_WG_KEY" "$SAMPLE/etc/wireguard/wg0.conf")"
-./bin/qsafe-ingest blob-get -key "jobs/$AGENT_ID/$JOB_ID.json" >"$E2E/stored-payload.json" 2>"$E2E/blob-get.log"
+./bin/qsafe ingest blob-get -key "jobs/$AGENT_ID/$JOB_ID.json" >"$E2E/stored-payload.json" 2>"$E2E/blob-get.log"
 RAW_URI="$(python3 -I "$ROOT/scripts/e2e_report.py" field raw_uri "$E2E/response.json")"
 echo "stored raw payload: $RAW_URI ($(wc -c <"$E2E/stored-payload.json") bytes)"
 n_payload="$(grep -c "$FAKE_WG_KEY" "$E2E/stored-payload.json" || true)"
@@ -168,7 +167,7 @@ echo "'PRIVATE KEY' markers in stored payload:          $n_pem"
 "${REPORT[@]}" stored "$E2E/stored-payload.json"
 
 log "network-scan authorisation gate (dry runs, Zeek import of testdata/zeek)"
-GATE=(./bin/qsafe-agent scan -root "$SAMPLE" -identity "$E2E/agent_ed25519.pem" -no-syft -no-cbomkit -dry-run -audit-log "$AUDIT_LOG")
+GATE=(./bin/qsafe agent scan -root "$SAMPLE" -identity "$E2E/agent_ed25519.pem" -no-syft -no-cbomkit -dry-run -audit-log "$AUDIT_LOG")
 rm -f "$AUDIT_LOG"
 if "${GATE[@]}" -zeek-log-dir testdata/zeek </dev/null >"$E2E/gate1.txt" 2>&1; then
   fail "Zeek import ran without -enable-zeek"
@@ -188,10 +187,10 @@ else
   cat "$E2E/gate3.txt"; fail "authorised Zeek import failed"
 fi
 if [ -f "$AUDIT_LOG" ]; then
-  echo "audit log $AUDIT_LOG (mode $(stat -c %a "$AUDIT_LOG")):"
+  echo "audit log $AUDIT_LOG (mode $(file_mode "$AUDIT_LOG")):"
   sed 's/^/  /' "$AUDIT_LOG"
-  [ "$(stat -c %a "$AUDIT_LOG")" = 600 ] || fail "audit log mode is not 600"
-  [ "$(wc -l <"$AUDIT_LOG")" = 1 ] && grep -q '"scanner":"zeek"' "$AUDIT_LOG" && grep -q '"authorised_by":"flag"' "$AUDIT_LOG" \
+  [ "$(file_mode "$AUDIT_LOG")" = 600 ] || fail "audit log mode is not 600"
+  [ "$(wc -l <"$AUDIT_LOG" | tr -d ' ')" = 1 ] && grep -q '"scanner":"zeek"' "$AUDIT_LOG" && grep -q '"authorised_by":"flag"' "$AUDIT_LOG" \
     || fail "unexpected audit log content"
 else
   fail "no audit log written for the authorised run"

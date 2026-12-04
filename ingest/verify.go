@@ -121,7 +121,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request, body []byte) (*j
 
 func (v *Verifier) autoEnrol(ctx context.Context, r *http.Request, agentID string) (*store.Agent, error) {
 	if !v.DevAutoEnrol {
-		return nil, reject(http.StatusUnauthorized, "unknown agent %s (register it with 'qsafe-ingest register-agent')", agentID)
+		return nil, reject(http.StatusUnauthorized, "unknown agent %s (register it with 'qsafe ingest register-agent')", agentID)
 	}
 	if !IsLoopback(r.RemoteAddr) {
 		return nil, reject(http.StatusUnauthorized, "dev auto-enrol only accepts loopback clients")

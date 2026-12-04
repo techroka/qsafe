@@ -50,9 +50,7 @@ Project documents: [CONTRIBUTING.md](CONTRIBUTING.md) ·
 
 | Path | What |
 | --- | --- |
-| `cmd/qsafe-agent` | Agent CLI: `identity`, `scan`, `submit` |
-| `cmd/qsafe-ingest` | Ingest API: `serve`, `register-agent`, `migrate`, `blob-get` |
-| `cmd/qsafe-migrate` | Standalone migration runner: `up`, `down`, `status` |
+| `cmd/qsafe` | The `qsafe` CLI: `qsafe agent identity\|scan\|submit`, `qsafe ingest serve\|register-agent\|list-agents\|revoke-agent\|restore-agent\|delete-agent\|blob-get`, `qsafe migrate up\|down\|status` |
 | `agent/` | Job building, Ed25519 identity, submission |
 | `agent/authz/` | Network-scan gate: enable flags, target lists, confirmation, audit log |
 | `agent/collectors/` | SSH, VPN (OpenVPN/WireGuard/strongSwan) and keystore collectors |
@@ -101,17 +99,21 @@ Project documents: [CONTRIBUTING.md](CONTRIBUTING.md) ·
 ```sh
 cp .env.example .env        # dev placeholders only; .env is git-ignored
 make dev                    # compose up (Postgres + SeaweedFS S3), build, migrate
+make install                # copy qsafe to ~/.local/bin so it runs from anywhere
 make ingest                 # API on http://127.0.0.1:8080 (foreground)
 ```
 
 In another terminal:
 
 ```sh
-./bin/qsafe-agent identity                       # creates the key under your user config dir
-./bin/qsafe-ingest register-agent -public-key <public_key from above> -name my-laptop
-./bin/qsafe-agent scan -root testdata/e2e-sample -host demo-host -app demo-app -owner platform-team
+set -a; source .env; set +a                     # export the QSAFE_* settings for qsafe ingest/migrate
+qsafe agent identity                            # creates the key under your user config dir
+qsafe ingest register-agent                     # paste the public_key when asked
+qsafe agent scan -root testdata/e2e-sample -host demo-host -app demo-app -owner platform-team
 curl -s http://127.0.0.1:8080/v1/components | python3 -m json.tool | head
 ```
+
+Without `make install`, run the same commands as `./bin/qsafe ...`.
 
 `make down` stops the `qsafe-dev` compose project (volumes are kept; add
 `-v` to `docker compose -p qsafe-dev down` to wipe them).
@@ -122,13 +124,15 @@ curl -s http://127.0.0.1:8080/v1/components | python3 -m json.tool | head
 | --- | --- |
 | Postgres | 127.0.0.1:55432 |
 | SeaweedFS S3 gateway | 127.0.0.1:58333 |
-| qsafe-ingest | 127.0.0.1:8080 |
+| qsafe ingest | 127.0.0.1:8080 |
 
 ## Make targets
 
 | Target | Does |
 | --- | --- |
-| `make build` | Static binaries into `bin/` |
+| `make build` | Static `bin/qsafe` for this machine |
+| `make dist` | Server release files in `dist/`: Linux `amd64`/`arm64` binaries, `SHA256SUMS` and `install.sh` |
+| `make install` / `make uninstall` | Copy `qsafe` to / remove it from `~/.local/bin` (`PREFIX=/usr/local` to change) |
 | `make up` / `make down` | Start / stop the `qsafe-dev` compose project |
 | `make dev` | `up` + `build` + `migrate` |
 | `make migrate` | Apply embedded migrations |
@@ -140,12 +144,52 @@ curl -s http://127.0.0.1:8080/v1/components | python3 -m json.tool | head
 | `make check-dco RANGE=a..b` | Check every commit in the range is signed off (DCO) |
 | `make e2e` | Full end-to-end run, see below |
 
+## The qsafe CLI
+
+Everything ships as one binary: `qsafe <tool> <command> [flags]`.
+
+| Command | Does |
+| --- | --- |
+| `qsafe agent identity` | Print (and create if missing) the agent id and public key |
+| `qsafe agent scan -root DIR` | Scan DIR, sign the job and POST it to ingest |
+| `qsafe agent submit -file JOB.json` | Re-sign and POST a job written by `scan -out` |
+| `qsafe ingest serve` | Run the ingest API |
+| `qsafe ingest register-agent [KEY] [NAME]` | Allow an agent to submit jobs; prompts for the key when omitted |
+| `qsafe ingest list-agents` | Show agents with their status, last contact and job count |
+| `qsafe ingest revoke-agent AGENT` | Stop accepting jobs from an agent (id or name); its history stays |
+| `qsafe ingest restore-agent AGENT` | Accept jobs from a revoked agent again |
+| `qsafe ingest delete-agent AGENT` | Remove an agent that never submitted a job |
+| `qsafe ingest blob-get -key KEY` | Print a stored raw payload |
+| `qsafe migrate up\|down\|status` | Apply all, revert the last, or list migrations |
+| `qsafe version` | Print the build version |
+
+`qsafe help`, `qsafe <tool> help` and `qsafe <tool> <command> -h` show usage and
+flags. `make` targets read `.env` themselves; when you call `qsafe ingest` or
+`qsafe migrate` directly, export the settings first (`set -a; source .env; set +a`)
+or pass `-database-url`. `qsafe agent` needs no database settings.
+
 ## Running each piece
+
+### Installing the agent on a server
+
+`make dist` writes everything a server needs into `dist/`. Copy it over and run the
+installer, which picks the binary for the server's CPU, checks it against
+`SHA256SUMS` and installs `/usr/local/bin/qsafe`:
+
+```sh
+make dist
+scp dist/* user@server:/tmp/qsafe/
+ssh user@server 'sudo sh /tmp/qsafe/install.sh'
+```
+
+Once release assets are published, `install.sh` downloads them itself when the
+binaries are not next to it (`QSAFE_RELEASE_URL` overrides the download base,
+`QSAFE_PREFIX` the install prefix, `--from DIR` a local directory).
 
 ### Agent
 
 ```sh
-qsafe-agent scan -root DIR [flags]
+qsafe agent scan -root DIR [flags]
 ```
 
 Key flags (each also has an env var, see `-h`):
@@ -199,16 +243,16 @@ file mode 0600, directory 0700). If the audit log cannot be written, the scan is
 refused.
 
 ```sh
-qsafe-agent scan -root / -enable-testssl -testssl-target app.example.test:443 \
+qsafe agent scan -root / -enable-testssl -testssl-target app.example.test:443 \
   -targets-file targets.txt                      # prompts: type "yes"
-qsafe-agent scan -root / -enable-zeek -zeek-log-dir /var/log/zeek/current \
+qsafe agent scan -root / -enable-zeek -zeek-log-dir /var/log/zeek/current \
   -zeek-scope 10.20.0.0/16 --i-am-authorised     # non-interactive
 ```
 
 ### Ingest
 
 ```sh
-QSAFE_DATABASE_URL=... qsafe-ingest serve [-addr 127.0.0.1:8080] [-dev-auto-enrol] [-migrate]
+QSAFE_DATABASE_URL=... qsafe ingest serve [-addr 127.0.0.1:8080] [-dev-auto-enrol] [-migrate]
 ```
 
 * `POST /v1/jobs`: signed scan job. Headers `X-QSafe-Agent-Id` and
@@ -219,19 +263,28 @@ QSAFE_DATABASE_URL=... qsafe-ingest serve [-addr 127.0.0.1:8080] [-dev-auto-enro
 * `GET /healthz`, `GET /v1/assets`, `GET /v1/components[?asset_id=&risk=&include=libraries]`,
   `GET /v1/findings[?asset_id=]`. Listings return `{"items": [...]}` with camelCase
   fields that match `web/src/api/types.ts`.
-* CORS: GET endpoints allow `http://127.0.0.1:5173` and `http://localhost:5173` (`-cors-origins`).
+* `GET /v1/agents` lists agents. `POST /v1/agents` (`{"publicKey", "name"}`),
+  `POST /v1/agents/{id}/revoke`, `POST /v1/agents/{id}/restore` and `DELETE /v1/agents/{id}`
+  manage them and need `Authorization: Bearer $QSAFE_ADMIN_TOKEN`. Without the variable
+  (or with one under 16 characters) agent management is CLI-only; the dashboard's
+  **Agents** page asks for the token and keeps it in that browser tab only.
+* CORS: GET endpoints and agent management allow `http://127.0.0.1:5173` and
+  `http://localhost:5173` (`-cors-origins`). `POST /v1/jobs` is never exposed to web pages.
 * **mTLS is stubbed.** `-mtls-mode dev-loopback` (default) binds loopback only and accepts
   job submissions only from loopback clients. `-mtls-mode required` is a TODO and refuses to
   start. Production needs TLS with client-certificate verification bound to agent ids.
-* Agent enrolment: `qsafe-ingest register-agent -public-key B64`. `-dev-auto-enrol`
+* Agent enrolment: `qsafe ingest register-agent` (prompts), `qsafe ingest register-agent KEY NAME`,
+  `ssh host sudo qsafe agent identity | qsafe ingest register-agent NAME`, or the dashboard.
+  Remove an agent with `qsafe ingest revoke-agent` (kept for history, can be restored); only
+  agents that never sent a job can be deleted. `-dev-auto-enrol`
   trusts loopback agents on first use (dev only, logs a warning).
 * Raw payloads go to S3 when `QSAFE_S3_ENDPOINT` is set and the bucket is reachable at
   startup; otherwise to `QSAFE_BLOB_DIR` (default `.data/blobs`). `/healthz` shows which.
 
 ### Migrations
 
-`qsafe-migrate up|down|status` or `qsafe-ingest migrate`. The SQL lives in
-`store/migrations/` and is embedded in the binaries.
+`qsafe migrate up|down|status`, or `qsafe ingest serve -migrate` to apply them at
+startup. The SQL lives in `store/migrations/` and is embedded in the binary.
 
 ## Tests
 

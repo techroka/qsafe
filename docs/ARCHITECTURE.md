@@ -5,7 +5,7 @@
 ```
  host / image / sample dir                                   ingest (127.0.0.1:8080)
 ┌────────────────────────────────────┐   signed JSON    ┌──────────────────────────────────────┐
-│ qsafe-agent scan                    │ ───────────────▶ │ POST /v1/jobs                         │
+│ qsafe agent scan                    │ ───────────────▶ │ POST /v1/jobs                         │
 │  collectors: ssh, vpn, keystore     │  X-QSafe-Agent-Id│  1. agent lookup (agents table)       │
 │  tools: syft, cbomkit-theia         │  X-QSafe-Signature  2. Ed25519 verify over body bytes  │
 │  optional: grype, testssl.sh, zeek  │                  │  3. agent_id binding, ±5 min window   │
@@ -18,7 +18,7 @@
                                                          └──────────────────────────────────────┘
 ```
 
-1. **Agent** (`cmd/qsafe-agent`, `agent/`) walks the scan root without following
+1. **Agent** (`qsafe agent`, `agent/`) walks the scan root without following
    symlinks. Collectors emit `job.Finding`s: SSH algorithm directives and public
    host keys, OpenVPN/WireGuard/strongSwan crypto settings, and keystore type by
    magic bytes. Syft and CBOMkit-theia run as subprocesses (Syft falls back to
@@ -26,7 +26,7 @@
    with status `unavailable`; it never fails the scan.
 2. The job (`job.ScanJob`) is sanitised by the guard, serialised, checked once
    more (fail closed), signed with the agent's Ed25519 identity key, and POSTed.
-3. **Ingest** (`ingest/`) verifies, stores the exact signed bytes as
+3. **Ingest** (`qsafe ingest`, `ingest/`) verifies, stores the exact signed bytes as
    `jobs/<agent_id>/<job_id>.json`, normalises, and persists.
 4. **Normaliser** (`normaliser/`) turns every input into one CycloneDX 1.6 BOM:
    * `cryptographic-asset` components with `cryptoProperties.assetType`
@@ -144,8 +144,17 @@ fetches under its API base and `web/src` has no other absolute URLs.
 ## Trust and transport
 
 * Agents are identified by `ag_` + the first 12 bytes of SHA-256(public key),
-  registered with `qsafe-ingest register-agent`. `-dev-auto-enrol` allows
+  registered with `qsafe ingest register-agent` or the dashboard. `-dev-auto-enrol` allows
   trust-on-first-use from loopback only.
+* Revoking sets `agents.revoked_at`; ingest then rejects the agent's jobs with 401
+  while its past jobs and results stay. Re-registering a revoked key is refused so
+  it can only come back through an explicit restore. Agents that have jobs cannot be
+  deleted, because `scan_jobs` references them.
+* Agent management over HTTP needs a bearer token (`QSAFE_ADMIN_TOKEN`, at least 16
+  characters, compared in constant time) and, in dev-loopback mode, a loopback client.
+  Without the token those endpoints answer 403 and management stays in the CLI, which
+  works directly against the database. The read endpoints stay unauthenticated, as
+  before.
 * Replay protection: `scan_jobs.id` (the agent's random job id) is the primary key;
   timestamps must fall within ±5 minutes.
 * **mTLS is a TODO.** Dev mode binds loopback only and accepts submissions only

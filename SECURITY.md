@@ -36,11 +36,11 @@ QSafe has not had a release yet. Until 1.0, only the latest commit on the
 
 In scope: code in this repository.
 
-* The agent (`cmd/qsafe-agent`, `agent/`): for example private key material
+* The agent (`qsafe agent`, `agent/`): for example private key material
   reaching a job despite the guard, the network-scan authorisation gate or audit
   log being bypassed, command or argument injection into the scanners it runs,
   or unexpected outbound network calls.
-* Ingest (`cmd/qsafe-ingest`, `ingest/`, `store/`, `blob/`): signature
+* Ingest (`qsafe ingest`, `ingest/`, `store/`, `blob/`): signature
   verification, replay protection, agent enrolment, injection, or exposure
   beyond loopback in the default configuration.
 * The web dashboard (`web/`): for example XSS, or requests to hosts other than

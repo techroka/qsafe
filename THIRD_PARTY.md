@@ -66,6 +66,9 @@ MinIO SDK is used.
 | react-router, react-router-dom | MIT | https://github.com/remix-run/react-router |
 | cookie (via react-router) | MIT | https://github.com/jshttp/cookie |
 | set-cookie-parser (via react-router) | MIT | https://github.com/nfriedly/set-cookie-parser |
+| `@techroka/ui` (Techroka shared components) | Apache-2.0 | https://github.com/techroka/website/tree/main/components |
+| Instrument Sans (`@fontsource-variable/instrument-sans`) | OFL-1.1 | https://github.com/Instrument/instrument-sans |
+| Geist Mono (`@fontsource-variable/geist-mono`) | OFL-1.1 | https://github.com/vercel/geist-font |
 
 Build- and test-only tools (Vite, Vitest, TypeScript, `@vitejs/plugin-react`,
 `@types/*`) are declared in `web/package.json` as dev dependencies and are not

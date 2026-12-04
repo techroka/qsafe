@@ -26,15 +26,16 @@ import (
 
 // fakeRepo is an in-memory Repository.
 type fakeRepo struct {
-	mu     sync.Mutex
-	agents map[string]*store.Agent
-	jobs   map[string]bool
-	saved  []store.SaveInput
-	failed map[string]string
+	mu       sync.Mutex
+	agents   map[string]*store.Agent
+	jobs     map[string]bool
+	jobCount map[string]int
+	saved    []store.SaveInput
+	failed   map[string]string
 }
 
 func newFakeRepo() *fakeRepo {
-	return &fakeRepo{agents: map[string]*store.Agent{}, jobs: map[string]bool{}, failed: map[string]string{}}
+	return &fakeRepo{agents: map[string]*store.Agent{}, jobs: map[string]bool{}, jobCount: map[string]int{}, failed: map[string]string{}}
 }
 
 func (f *fakeRepo) GetAgent(_ context.Context, id string) (*store.Agent, error) {
@@ -50,10 +51,69 @@ func (f *fakeRepo) GetAgent(_ context.Context, id string) (*store.Agent, error) 
 func (f *fakeRepo) RegisterAgent(_ context.Context, id, name string, pub ed25519.PublicKey, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if a, ok := f.agents[id]; ok && !a.PublicKey.Equal(pub) {
-		return store.ErrKeyMismatch
+	if a, ok := f.agents[id]; ok {
+		if !a.PublicKey.Equal(pub) {
+			return store.ErrKeyMismatch
+		}
+		if a.Revoked {
+			return store.ErrAgentRevoked
+		}
+		return nil
 	}
 	f.agents[id] = &store.Agent{ID: id, Name: name, PublicKey: pub}
+	return nil
+}
+
+func (f *fakeRepo) view(a *store.Agent) store.AgentView {
+	v := store.AgentView{ID: a.ID, Name: a.Name, PublicKey: job.EncodePublicKey(a.PublicKey), Jobs: f.jobCount[a.ID]}
+	if a.Revoked {
+		now := time.Now()
+		v.RevokedAt = &now
+	}
+	return v
+}
+
+func (f *fakeRepo) ListAgents(context.Context) ([]store.AgentView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []store.AgentView{}
+	for _, a := range f.agents {
+		out = append(out, f.view(a))
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) GetAgentView(_ context.Context, id string) (store.AgentView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.agents[id]
+	if !ok {
+		return store.AgentView{}, store.ErrNotFound
+	}
+	return f.view(a), nil
+}
+
+func (f *fakeRepo) SetAgentRevoked(_ context.Context, id string, revoked bool) (store.AgentView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.agents[id]
+	if !ok {
+		return store.AgentView{}, store.ErrNotFound
+	}
+	a.Revoked = revoked
+	return f.view(a), nil
+}
+
+func (f *fakeRepo) DeleteAgent(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.agents[id]; !ok {
+		return store.ErrNotFound
+	}
+	if f.jobCount[id] > 0 {
+		return store.ErrAgentHasJobs
+	}
+	delete(f.agents, id)
 	return nil
 }
 
@@ -64,6 +124,7 @@ func (f *fakeRepo) ClaimJob(_ context.Context, c store.JobClaim) error {
 		return store.ErrDuplicateJob
 	}
 	f.jobs[c.ID] = true
+	f.jobCount[c.AgentID]++
 	return nil
 }
 

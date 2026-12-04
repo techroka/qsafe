@@ -40,11 +40,14 @@ type Config struct {
 	MaxSkew      time.Duration
 	MaxBodyBytes int64
 	CORSOrigins  []string
+	// AdminToken guards agent management (register, revoke, restore, delete); empty disables it.
+	AdminToken string
 }
 
 // Repository is everything the server needs from storage.
 type Repository interface {
 	AgentRegistry
+	AgentAdmin
 	ReplayGuard
 	SaveResult(ctx context.Context, in store.SaveInput) (store.SaveSummary, error)
 	FailJob(ctx context.Context, id, msg string)
@@ -101,6 +104,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/assets", s.listAssets)
 	mux.HandleFunc("GET /v1/components", s.listComponents)
 	mux.HandleFunc("GET /v1/findings", s.listFindings)
+	mux.HandleFunc("GET /v1/agents", s.listAgents)
+	mux.HandleFunc("POST /v1/agents", s.requireAdmin(s.registerAgent))
+	mux.HandleFunc("POST /v1/agents/{id}/revoke", s.requireAdmin(s.setRevoked(true)))
+	mux.HandleFunc("POST /v1/agents/{id}/restore", s.requireAdmin(s.setRevoked(false)))
+	mux.HandleFunc("DELETE /v1/agents/{id}", s.requireAdmin(s.deleteAgent))
 	return s.cors(mux)
 }
 
@@ -111,12 +119,20 @@ func (s *Server) cors(next http.Handler) http.Handler {
 			allowed[o] = true
 		}
 	}
+	// Browsers may read the GET endpoints and manage agents; job submission
+	// (POST /v1/jobs) stays out of reach of web pages.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && allowed[o] && r.Method != http.MethodPost {
+		agents := isAgentsPath(r.URL.Path)
+		if o := r.Header.Get("Origin"); o != "" && allowed[o] && (agents || r.Method != http.MethodPost) {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+			if agents {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization")
+			} else {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+			}
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

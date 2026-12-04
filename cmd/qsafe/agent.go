@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Techroka Authors
 
-// Command qsafe-agent scans a host directory for cryptographic metadata, runs
+package main
+
+// qsafe agent scans a host directory for cryptographic metadata, runs
 // Syft/CBOMkit-theia (and optionally Grype, testssl.sh, Zeek log import), signs
 // the resulting job with its Ed25519 identity and posts it to ingest.
 //
 // Network scanning (testssl.sh, Zeek import) is off by default and needs an
 // enable flag, an explicit target list and a confirmation; see package
 // qsafe/agent/authz.
-//
-//	qsafe-agent identity [-identity PATH]
-//	qsafe-agent scan -root DIR [-ingest-url URL] [flags]
-package main
 
 import (
 	"context"
@@ -31,52 +29,18 @@ import (
 	"qsafe/scanners/testssl"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
-var version = "dev"
-
-func env(k, def string) string {
-	if v, ok := os.LookupEnv(k); ok {
-		return v
-	}
-	return def
+func runAgent(args []string) error {
+	return dispatch(args, map[string]func([]string) error{
+		"identity": cmdIdentity,
+		"scan":     cmdScan,
+		"submit":   cmdSubmit,
+	}, agentUsage)
 }
 
-type multi []string
-
-func (m *multi) String() string     { return strings.Join(*m, ",") }
-func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
-
-func main() {
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
-	}
-	var err error
-	switch os.Args[1] {
-	case "identity":
-		err = cmdIdentity(os.Args[2:])
-	case "scan":
-		err = cmdScan(os.Args[2:])
-	case "submit":
-		err = cmdSubmit(os.Args[2:])
-	case "-h", "--help", "help":
-		usage()
-		return
-	default:
-		usage()
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "qsafe-agent:", err)
-		os.Exit(1)
-	}
-}
-
-func usage() {
-	fmt.Fprintln(os.Stderr, `usage:
-  qsafe-agent identity [-identity PATH]   print (and create if missing) the agent id and public key
-  qsafe-agent scan -root DIR [flags]      scan DIR, sign the job and POST it to ingest (see -h)
-  qsafe-agent submit -file JOB.json       re-sign and POST a previously written job (ingest rejects replays)`)
+func agentUsage() {
+	fmt.Fprintln(os.Stderr, `  qsafe agent identity [-identity PATH]   print (and create if missing) the agent id and public key
+  qsafe agent scan -root DIR [flags]      scan DIR, sign the job and POST it to ingest (see -h)
+  qsafe agent submit -file JOB.json       re-sign and POST a previously written job (ingest rejects replays)`)
 }
 
 func cmdIdentity(args []string) error {
