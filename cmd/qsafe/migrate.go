@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Techroka Authors
 
-// Command qsafe-migrate applies the embedded Postgres migrations.
-//
-//	qsafe-migrate [up|down|status]   (database from -database-url or QSAFE_DATABASE_URL)
 package main
+
+// qsafe migrate applies, reverts or lists the embedded Postgres migrations.
 
 import (
 	"context"
@@ -18,20 +17,24 @@ import (
 	"qsafe/store"
 )
 
-func main() {
-	dbURL := flag.String("database-url", os.Getenv("QSAFE_DATABASE_URL"), "Postgres URL")
-	flag.Parse()
-	cmd := flag.Arg(0)
-	if cmd == "" {
-		cmd = "up"
+func runMigrate(args []string) error {
+	cmds := map[string]func([]string) error{}
+	for _, c := range []string{"up", "down", "status"} {
+		cmds[c] = func(args []string) error {
+			fs := flag.NewFlagSet(c, flag.ExitOnError)
+			dbURL := fs.String("database-url", os.Getenv("QSAFE_DATABASE_URL"), "Postgres URL")
+			fs.Parse(args)
+			return migrateRun(c, *dbURL)
+		}
 	}
-	if err := run(cmd, *dbURL); err != nil {
-		fmt.Fprintln(os.Stderr, "qsafe-migrate:", err)
-		os.Exit(1)
-	}
+	return dispatch(args, cmds, migrateUsage)
 }
 
-func run(cmd, url string) error {
+func migrateUsage() {
+	fmt.Fprintln(os.Stderr, `  qsafe migrate up|down|status [-database-url URL]   apply all / revert the last / list migrations (default QSAFE_DATABASE_URL)`)
+}
+
+func migrateRun(cmd, url string) error {
 	if url == "" {
 		return fmt.Errorf("QSAFE_DATABASE_URL or -database-url is required")
 	}

@@ -16,6 +16,7 @@ import {
   firstIncompleteStep,
   type StepId,
 } from '../wizard/model'
+import { Icon } from '../components/Icon'
 import { RecommendationView } from '../wizard/RecommendationView'
 import { StepForm } from '../wizard/StepForm'
 import { useWizard } from '../wizard/WizardContext'
@@ -55,43 +56,65 @@ export function WizardPage() {
     navigate(next ? stepPath(next) : '/')
   }
 
+  const stepState = (id: StepId): 'current' | 'done' | 'skipped' | 'open' | 'locked' => {
+    if (id === current) return 'current'
+    if (!isApplicable(state, id)) return 'skipped'
+    const reachable = blocked === null || STEP_IDS.indexOf(id) <= STEP_IDS.indexOf(blocked)
+    if (!reachable) return 'locked'
+    return STEP_IDS.indexOf(id) < STEP_IDS.indexOf(current) ? 'done' : 'open'
+  }
+  const stateWord = { current: 'Now', done: 'Done', skipped: 'Skipped', open: 'Next', locked: 'Locked' } as const
+  const pad = (n: number) => String(n).padStart(2, '0')
+
   return (
-    <div className="qs-wizard">
-      <h1>Onboarding</h1>
+    <div className="page wizard">
+      <header className="head">
+        <div>
+          <p className="kicker">
+            Step {pad(position)} of {pad(STEP_IDS.length)}
+          </p>
+          <h1>Onboarding</h1>
+          <p className="lead">A few questions about where your systems run. QSafe recommends which collectors to install.</p>
+        </div>
+      </header>
+
       <nav aria-label="Onboarding steps">
-        <ol className="qs-step-list">
-          {STEPS.map((s) => {
-            const applicable = isApplicable(state, s.id)
-            const reachable =
-              applicable && (blocked === null || STEP_IDS.indexOf(s.id) <= STEP_IDS.indexOf(blocked))
-            if (s.id === current) {
-              return (
-                <li key={s.id} aria-current="step">
-                  <strong>{s.title}</strong>
-                </li>
-              )
-            }
-            if (!applicable) {
-              return (
-                <li key={s.id}>
-                  {s.title} (skipped)
-                </li>
-              )
-            }
-            return <li key={s.id}>{reachable ? <Link to={stepPath(s.id)}>{s.title}</Link> : s.title}</li>
+        <ol className="route dense">
+          {STEPS.map((s, i) => {
+            const st = stepState(s.id)
+            const body = (
+              <>
+                <span className="node" aria-hidden="true" />
+                <span className="step-n">Stop {pad(i + 1)}</span>
+                <h3>{s.title}</h3>
+                <p>{stateWord[st]}</p>
+              </>
+            )
+            return (
+              <li key={s.id} className={st === 'done' ? 'good' : st === 'current' ? 'busy' : undefined} data-skipped={st === 'skipped'}>
+                {st === 'current' ? (
+                  <a href={`#step-heading`} aria-current="step">
+                    {body}
+                  </a>
+                ) : st === 'done' || st === 'open' ? (
+                  <Link to={stepPath(s.id)}>{body}</Link>
+                ) : (
+                  body
+                )}
+              </li>
+            )
           })}
         </ol>
       </nav>
 
-      <form onSubmit={onSubmit} noValidate aria-labelledby="step-heading">
-        <h2 id="step-heading">
-          Step {position} of {STEP_IDS.length}: {step.title}
-        </h2>
-        <p>{step.description}</p>
+      <form className="panel step-card" onSubmit={onSubmit} noValidate aria-labelledby="step-heading">
+        <p className="kicker">Stop {pad(position)}</p>
+        <h2 id="step-heading">{step.title}</h2>
+        <p className="lead">{step.description}</p>
 
         {showErrors && errors.length > 0 && (
-          <div role="alert" className="qs-errors">
-            <p>Please fix the following:</p>
+          <div role="alert" className="warn">
+            <p>Fix these to continue:</p>
             <ul>
               {errors.map((e) => (
                 <li key={`${e.field}-${e.message}`}>{e.message}</li>
@@ -103,33 +126,37 @@ export function WizardPage() {
         {step.derived ? (
           <RecommendationView state={state} />
         ) : (
-          <StepForm
-            step={step}
-            state={state}
-            errors={showErrors ? errors : []}
-            onChange={(name, value) => setField(step.id, name, value)}
-          />
+          <div className="form">
+            <StepForm
+              step={step}
+              state={state}
+              errors={showErrors ? errors : []}
+              onChange={(name, value) => setField(step.id, name, value)}
+            />
+          </div>
         )}
 
-        <p className="qs-actions">
-          <button type="button" onClick={goBack} disabled={!prev}>
+        <div className="step-actions">
+          <button type="button" className="button ghost" onClick={goBack} disabled={!prev}>
+            <Icon name="back" />
             Back
-          </button>{' '}
-          <button type="submit">{next ? 'Next' : 'Finish'}</button>
-        </p>
+          </button>
+          <button type="submit" className="button">
+            {next ? 'Next' : 'Finish'}
+            <Icon name="chevron" />
+          </button>
+          <button
+            type="button"
+            className="text-btn reset"
+            onClick={() => {
+              reset()
+              navigate(stepPath('organisation'))
+            }}
+          >
+            Clear answers and start over
+          </button>
+        </div>
       </form>
-
-      <p>
-        <button
-          type="button"
-          onClick={() => {
-            reset()
-            navigate(stepPath('organisation'))
-          }}
-        >
-          Clear answers and start over
-        </button>
-      </p>
     </div>
   )
 }

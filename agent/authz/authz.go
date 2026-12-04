@@ -49,7 +49,7 @@ const (
 // ConfirmWord is what the operator must type at the interactive prompt.
 const ConfirmWord = "yes"
 
-// Flags are the network-scanning command-line flags of `qsafe-agent scan`.
+// Flags are the network-scanning command-line flags of `qsafe agent scan`.
 type Flags struct {
 	EnableTestSSL  bool
 	TestSSLTargets []string // -testssl-target (repeatable)

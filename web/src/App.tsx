@@ -3,6 +3,7 @@
 
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
+import { AgentsPage } from './pages/AgentsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { WizardPage } from './pages/WizardPage'
@@ -14,6 +15,7 @@ export function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<DashboardPage />} />
+          <Route path="agents" element={<AgentsPage />} />
           <Route path="onboarding" element={<Navigate to="/onboarding/organisation" replace />} />
           <Route path="onboarding/:step" element={<WizardPage />} />
           <Route path="*" element={<NotFoundPage />} />

@@ -71,7 +71,8 @@ func (s *Store) GetAgent(ctx context.Context, id string) (*Agent, error) {
 }
 
 // RegisterAgent stores an agent's public key. Re-registering the same key is
-// a no-op; a different key for the same id is rejected.
+// a no-op; a different key for the same id is rejected, and a revoked agent
+// returns ErrAgentRevoked so it is restored explicitly, never by accident.
 func (s *Store) RegisterAgent(ctx context.Context, id, name string, pub ed25519.PublicKey, via string) error {
 	tag, err := s.Pool.Exec(ctx, `INSERT INTO agents (id, name, public_key, enrolled_via) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (id) DO NOTHING`, id, name, []byte(pub), via)
@@ -87,6 +88,9 @@ func (s *Store) RegisterAgent(ctx context.Context, id, name string, pub ed25519.
 	}
 	if !existing.PublicKey.Equal(pub) {
 		return ErrKeyMismatch
+	}
+	if existing.Revoked {
+		return ErrAgentRevoked
 	}
 	return nil
 }

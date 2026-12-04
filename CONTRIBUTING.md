@@ -15,7 +15,7 @@ runs Go inside `golang:1.25-bookworm` when no local `go` is installed. The web
 dashboard needs Node 22+ and npm.
 
 ```sh
-make build                 # bin/qsafe-agent, bin/qsafe-ingest, bin/qsafe-migrate
+make build                 # bin/qsafe (make install copies it to ~/.local/bin)
 make lint                  # SPDX headers, go vet, gofmt (+ web type-check)
 make test                  # Go unit tests (+ web tests)
 make e2e                   # full end-to-end run against the qsafe-dev compose project

@@ -93,4 +93,83 @@ func TestStoreIntegration(t *testing.T) {
 	if err != nil || len(fs) != 1 || fs[0].Severity != "high" || fs[0].Title == "" {
 		t.Fatalf("findings %v %+v", err, fs)
 	}
+	agentAdmin(t, ctx, s, id, jobID)
+}
+
+// agentAdmin covers listing, name resolution, revoke/restore and delete;
+// id is an agent that has submitted jobID.
+func agentAdmin(t *testing.T, ctx context.Context, s *Store, id, jobID string) {
+	views, err := s.ListAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mine *AgentView
+	for i := range views {
+		if views[i].ID == id {
+			mine = &views[i]
+		}
+	}
+	if mine == nil || mine.Jobs != 1 || mine.LastSeenAt == nil || mine.RevokedAt != nil || mine.PublicKey == "" {
+		t.Fatalf("list view %+v", mine)
+	}
+
+	if v, err := s.SetAgentRevoked(ctx, id, true); err != nil || v.RevokedAt == nil {
+		t.Fatalf("revoke %v %+v", err, v)
+	}
+	if a, _ := s.GetAgent(ctx, id); !a.Revoked {
+		t.Fatal("GetAgent must report revoked")
+	}
+	if err := s.RegisterAgent(ctx, id, "it", mine.publicKey(t), "test"); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("re-register revoked: want ErrAgentRevoked, got %v", err)
+	}
+	if v, err := s.SetAgentRevoked(ctx, id, false); err != nil || v.RevokedAt != nil {
+		t.Fatalf("restore %v %+v", err, v)
+	}
+	if err := s.DeleteAgent(ctx, id); !errors.Is(err, ErrAgentHasJobs) {
+		t.Fatalf("delete with jobs: want ErrAgentHasJobs, got %v", err)
+	}
+	if _, err := s.SetAgentRevoked(ctx, "ag_missing_"+jobID, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoke missing: %v", err)
+	}
+
+	name := "it-twin-" + jobID
+	var twins []string
+	for range 2 {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		tid := job.AgentIDFromPublicKey(pub)
+		if err := s.RegisterAgent(ctx, tid, name, pub, "test"); err != nil {
+			t.Fatal(err)
+		}
+		twins = append(twins, tid)
+	}
+	if _, err := s.ResolveAgent(ctx, name); !errors.Is(err, ErrAmbiguousAgent) {
+		t.Fatalf("ambiguous name: %v", err)
+	}
+	if got, err := s.ResolveAgent(ctx, twins[0]); err != nil || got != twins[0] {
+		t.Fatalf("resolve by id: %v %s", err, got)
+	}
+	if err := s.DeleteAgent(ctx, twins[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveAgent(ctx, name); err != nil || got != twins[0] {
+		t.Fatalf("resolve by unique name: %v %s", err, got)
+	}
+	if err := s.DeleteAgent(ctx, twins[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResolveAgent(ctx, name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("resolve deleted: %v", err)
+	}
+	if err := s.DeleteAgent(ctx, twins[0]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete twice: %v", err)
+	}
+}
+
+func (v AgentView) publicKey(t *testing.T) ed25519.PublicKey {
+	t.Helper()
+	pub, err := job.DecodePublicKey(v.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub
 }
