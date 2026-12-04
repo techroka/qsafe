@@ -1,6 +1,6 @@
 # QSafe web
 
-Skeleton for the QSafe web app: a dashboard of the cryptographic inventory and a 9-step onboarding wizard. Vite, React, TypeScript, react-router and Vitest. There is deliberately no styling yet: pages are plain semantic HTML with `qs-*` class names as hooks for a later design pass.
+Skeleton for the QSafe web app: a dashboard of the cryptographic inventory and a 9-step onboarding wizard. Vite, React, TypeScript, react-router and Vitest. Styling uses the shared Techroka components from the published package [`@techroka/ui`](https://www.npmjs.com/package/@techroka/ui), pinned in `package.json`; upgrade by bumping that version. `src/styles.css` holds only what is specific to QSafe, built from the shared tokens. Fonts are bundled locally via Fontsource. Light is the default; the header toggle sets `data-theme="dark"` and remembers it in `localStorage` under `theme`.
 
 ## Requirements
 
