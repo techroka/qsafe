@@ -111,12 +111,9 @@ export function AgentsPage() {
 
       <AdminAccess token={token} onUnlock={(t) => (saveToken(t), setToken(t), setNotice(null))} onLock={lock} />
 
-      <RegisterForm
-        disabled={!unlocked || busy || load.state === 'error'}
-        onRegister={(publicKey, name) => run(() => registerAgent(config, token, publicKey, name), `Registered ${name || 'the agent'}. It can send scans now.`)}
-      />
 
       <header className="sec">
+        <span className="ch-n">01</span>
         <h2>Registered agents</h2>
         {load.state === 'ok' && <span className="sec-count">{load.agents.length}</span>}
       </header>
@@ -204,7 +201,12 @@ export function AgentsPage() {
           </table>
         </div>
       )}
-      {load.state === 'ok' && load.agents.length > 0 && !unlocked && <p className="table-note">Unlock admin access to register, revoke or delete agents.</p>}
+      {load.state === 'ok' && load.agents.length > 0 && !unlocked && <p className="mono table-note">Unlock admin access to register, revoke or delete agents.</p>}
+
+      <RegisterForm
+        disabled={!unlocked || busy || load.state === 'error'}
+        onRegister={(publicKey, name) => run(() => registerAgent(config, token, publicKey, name), `Registered ${name || 'the agent'}. It can send scans now.`)}
+      />
 
       <ConfirmDialog
         pending={pending}
@@ -249,25 +251,27 @@ function AdminAccess({ token, onUnlock, onLock }: { token: string; onUnlock: (to
         }
       }}
     >
-      <div className="field">
-        <label htmlFor="admin-token">Admin token</label>
-        <span className="inline">
-          <input
-            id="admin-token"
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            aria-describedby="admin-token-help"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-          />
-          <button type="submit" className="button" disabled={!value.trim()}>
-            Unlock
-          </button>
-        </span>
-        <small id="admin-token-help">
-          The <code>QSAFE_ADMIN_TOKEN</code> ingest was started with. It is kept in this tab only and cleared when you close it.
-        </small>
+      <div className="admin-copy">
+        <label htmlFor="admin-token" className="kicker">
+          Admin token
+        </label>
+        <p id="admin-token-help" className="note">
+          The <code>QSAFE_ADMIN_TOKEN</code> ingest was started with. It stays in this tab only and is cleared when you close it.
+        </p>
+      </div>
+      <div className="inline admin-input">
+        <input
+          id="admin-token"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby="admin-token-help"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <button type="submit" className="button" disabled={!value.trim()}>
+          Unlock
+        </button>
       </div>
     </form>
   )
@@ -287,6 +291,7 @@ function RegisterForm({ disabled, onRegister }: { disabled: boolean; onRegister:
   return (
     <>
       <header className="sec">
+        <span className="ch-n">02</span>
         <h2>Register an agent</h2>
       </header>
       <form
