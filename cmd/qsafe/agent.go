@@ -23,6 +23,7 @@ import (
 
 	"qsafe/agent"
 	"qsafe/agent/authz"
+	"qsafe/agent/dbscan"
 	"qsafe/agent/tools"
 	"qsafe/job"
 	"qsafe/scanners/grype"
@@ -62,7 +63,8 @@ func cmdIdentity(args []string) error {
 func cmdScan(args []string) error {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	root := fs.String("root", "", "directory to scan (required)")
-	ingestURL := fs.String("ingest-url", env("QSAFE_INGEST_URL", "http://127.0.0.1:8080"), "ingest base URL")
+	ingestURL := fs.String("ingest-url", env("QSAFE_INGEST_URL", "http://127.0.0.1:8080"), "ingest base URL (http:// to this machine only; https:// for ingest in mtls mode 'required')")
+	tlsOpts := ingestTLSFlags(fs)
 	idPath := fs.String("identity", env("QSAFE_AGENT_IDENTITY", agent.DefaultIdentityPath()), "agent Ed25519 identity key path (created if missing)")
 	host, _ := os.Hostname()
 	org := fs.String("org", env("QSAFE_ORG", "default"), "organisation name")
@@ -91,6 +93,12 @@ func cmdScan(args []string) error {
 	zeekDir := fs.String("zeek-log-dir", "", "directory containing Zeek ssl.log / x509.log to import (needs -enable-zeek)")
 	var zeekScope multi
 	fs.Var(&zeekScope, "zeek-scope", "networks the Zeek sensor monitors: CIDRs or a description (repeatable or comma-separated; needs -enable-zeek)")
+	enableDBPostgres := fs.Bool("enable-db-postgres", false, "enable the PostgreSQL collector for the listed servers (off by default)")
+	var dbPostgresTargets multi
+	fs.Var(&dbPostgresTargets, "db-postgres-target", "host:port of a PostgreSQL server to read TLS and password settings from (repeatable; needs -enable-db-postgres)")
+	dbUser := fs.String("db-user", env("QSAFE_DB_USER", "qsafe_scan"), "database login for the collector; the password comes from PGPASSWORD or ~/.pgpass, never a flag")
+	dbName := fs.String("db-name", env("QSAFE_DB_NAME", "postgres"), "database to connect to")
+	dbRootCert := fs.String("db-sslrootcert", os.Getenv("QSAFE_DB_SSLROOTCERT"), "PEM file of the CAs that sign the database servers' certificates (\"system\" for the system CAs); given, each server is verified")
 	iAmAuthorised := fs.Bool("i-am-authorised", false, "confirm without a prompt that you own or are permitted to assess every network-scan target (recorded in the audit log)")
 	auditLog := fs.String("audit-log", env("QSAFE_AUDIT_LOG", authz.DefaultAuditLogPath()), "audit log for authorised network scans (JSON lines, mode 0600)")
 	out := fs.String("out", "", "also write the signed job JSON to this file")
@@ -104,6 +112,7 @@ func cmdScan(args []string) error {
 	plan, err := authz.BuildPlan(authz.Flags{
 		EnableTestSSL: *enableTestSSL, TestSSLTargets: testsslTargets, TargetsFile: *targetsFile,
 		EnableZeek: *enableZeek, ZeekLogDir: *zeekDir, ZeekScope: zeekScope,
+		EnableDBPostgres: *enableDBPostgres, DBPostgresTargets: dbPostgresTargets,
 	})
 	if err != nil {
 		return err
@@ -138,6 +147,7 @@ func cmdScan(args []string) error {
 		CBOMKit:     tools.Options{Binary: *cbomBin, DockerImage: *cbomImage},
 		SkipCBOMKit: *noCbom,
 		RunGrype:    *runGrype,
+		Postgres:    dbscan.PostgresOptions{User: *dbUser, Database: *dbName, RootCert: *dbRootCert},
 		Grype:       grype.Options{Binary: *grypeBin, DockerImage: *grypeImage, DBVolume: "qsafe-grype-db", Offline: *grypeOffline},
 		TestSSL:     testssl.Options{Binary: *testsslBin},
 		Network:     grant,
@@ -162,7 +172,7 @@ func cmdScan(args []string) error {
 	if *dryRun {
 		return nil
 	}
-	status, body, err := agent.Submit(ctx, strings.TrimRight(*ingestURL, "/"), priv, payload, *sendPub)
+	status, body, err := agent.Submit(ctx, strings.TrimRight(*ingestURL, "/"), priv, payload, *sendPub, tlsOpts())
 	if err != nil {
 		return fmt.Errorf("submit: %w", err)
 	}
@@ -176,7 +186,8 @@ func cmdScan(args []string) error {
 func cmdSubmit(args []string) error {
 	fs := flag.NewFlagSet("submit", flag.ExitOnError)
 	file := fs.String("file", "", "job JSON written by 'scan -out'")
-	ingestURL := fs.String("ingest-url", env("QSAFE_INGEST_URL", "http://127.0.0.1:8080"), "ingest base URL")
+	ingestURL := fs.String("ingest-url", env("QSAFE_INGEST_URL", "http://127.0.0.1:8080"), "ingest base URL (http:// to this machine only; https:// for ingest in mtls mode 'required')")
+	tlsOpts := ingestTLSFlags(fs)
 	idPath := fs.String("identity", env("QSAFE_AGENT_IDENTITY", agent.DefaultIdentityPath()), "agent Ed25519 identity key path")
 	fs.Parse(args)
 	payload, err := os.ReadFile(*file)
@@ -187,7 +198,7 @@ func cmdSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
-	status, body, err := agent.Submit(context.Background(), strings.TrimRight(*ingestURL, "/"), priv, payload, false)
+	status, body, err := agent.Submit(context.Background(), strings.TrimRight(*ingestURL, "/"), priv, payload, false, tlsOpts())
 	if err != nil {
 		return err
 	}
@@ -196,4 +207,11 @@ func cmdSubmit(args []string) error {
 		return fmt.Errorf("ingest returned HTTP %d", status)
 	}
 	return nil
+}
+
+// ingestTLSFlags adds -ingest-pin and -ingest-ca, read after fs.Parse.
+func ingestTLSFlags(fs *flag.FlagSet) func() agent.TLSOptions {
+	pin := fs.String("ingest-pin", os.Getenv("QSAFE_INGEST_PIN"), "https: sha256:<hex> of the ingest certificate, as ingest logs it at start (for a generated certificate)")
+	ca := fs.String("ingest-ca", os.Getenv("QSAFE_INGEST_CA"), "https: PEM file of certificate authorities to trust instead of the system ones")
+	return func() agent.TLSOptions { return agent.TLSOptions{Pin: *pin, CAFile: *ca} }
 }

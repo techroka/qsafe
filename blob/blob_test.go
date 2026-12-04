@@ -5,6 +5,7 @@ package blob
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"qsafe/crypto/envelope"
+	"qsafe/crypto/envelope/envelopetest"
 )
 
 func TestLocalRoundTrip(t *testing.T) {
@@ -75,5 +79,67 @@ func TestS3SignedRequests(t *testing.T) {
 	got, err := s.Get(ctx, "jobs/ag_1/job_1.json")
 	if err != nil || string(got) != "payload" {
 		t.Fatalf("get %v %q", err, got)
+	}
+}
+
+func TestEncryptedStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ks := envelopetest.New()
+	enc := NewEncrypted(Local{Dir: dir}, envelope.New(ks))
+	payload := []byte(`{"schema":"qsafe.job/v1","asset":{"hostname":"web-01.example.test"}}`)
+	uri, v, err := enc.PutVersioned(ctx, "jobs/ag_1/job_1.json", payload, "application/json")
+	if err != nil || v != 1 || !strings.HasPrefix(uri, "file://") {
+		t.Fatalf("put %v %d %s", err, v, uri)
+	}
+	onDisk, _ := Local{Dir: dir}.Get(ctx, "jobs/ag_1/job_1.json")
+	if strings.Contains(string(onDisk), "web-01") || !envelope.LooksLikeEnvelope(onDisk) {
+		t.Fatalf("object not encrypted at rest: %s", onDisk)
+	}
+	got, err := enc.Get(ctx, "jobs/ag_1/job_1.json")
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("get %v %s", err, got)
+	}
+	// The AAD binds the object key: a copy under another key does not open.
+	Local{Dir: dir}.Put(ctx, "jobs/ag_1/job_2.json", onDisk, "")
+	if _, err := enc.Get(ctx, "jobs/ag_1/job_2.json"); err == nil {
+		t.Fatal("envelope copied to another key must not decrypt")
+	}
+	// Legacy plaintext objects still read.
+	Local{Dir: dir}.Put(ctx, "jobs/ag_1/old.json", payload, "")
+	if got, err := enc.Get(ctx, "jobs/ag_1/old.json"); err != nil || string(got) != string(payload) {
+		t.Fatalf("legacy get %v %s", err, got)
+	}
+	// A tampered envelope fails closed, never returning the stored bytes.
+	tampered := strings.Replace(string(onDisk), `"ct":"`, `"ct":"AAAA`, 1)
+	Local{Dir: dir}.Put(ctx, "jobs/ag_1/job_1.json", []byte(tampered), "")
+	if got, err := enc.Get(ctx, "jobs/ag_1/job_1.json"); err == nil || got != nil {
+		t.Fatalf("tampered envelope: %v %q", err, got)
+	}
+	if enc.Kind() != "local+envelope" {
+		t.Fatal(enc.Kind())
+	}
+}
+
+// TestEncryptedGetRecorded: a payload recorded as encrypted must be an
+// envelope; a plaintext object in its place fails closed.
+func TestEncryptedGetRecorded(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	enc := NewEncrypted(Local{Dir: dir}, envelope.New(envelopetest.New()))
+	payload := []byte(`{"asset":{"hostname":"web-01.example.test"}}`)
+	_, v, err := enc.PutVersioned(ctx, "jobs/ag_1/job_1.json", payload, "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := enc.GetRecorded(ctx, "jobs/ag_1/job_1.json", &v); err != nil || string(got) != string(payload) {
+		t.Fatalf("recorded envelope: %v %s", err, got)
+	}
+	Local{Dir: dir}.Put(ctx, "jobs/ag_1/job_1.json", payload, "")
+	if got, err := enc.GetRecorded(ctx, "jobs/ag_1/job_1.json", &v); !errors.Is(err, ErrNotEnvelope) || got != nil {
+		t.Fatalf("plaintext in place of a recorded envelope: %v %q", err, got)
+	}
+	if got, err := enc.GetRecorded(ctx, "jobs/ag_1/job_1.json", nil); err != nil || string(got) != string(payload) {
+		t.Fatalf("recorded plaintext: %v %s", err, got)
 	}
 }

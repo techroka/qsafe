@@ -69,7 +69,7 @@ func TestStoreIntegration(t *testing.T) {
 	if sum.Components != len(bom.Components) || sum.Findings != 1 || sum.Occurrences == 0 {
 		t.Fatalf("summary %+v", sum)
 	}
-	assets, err := s.ListAssets(ctx)
+	assets, err := s.ListAssets(ctx, AssetFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

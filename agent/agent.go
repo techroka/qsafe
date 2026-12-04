@@ -9,19 +9,29 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"qsafe/agent/authz"
 	"qsafe/agent/collectors"
+	"qsafe/agent/dbscan"
 	"qsafe/agent/guard"
 	"qsafe/agent/tools"
 	"qsafe/internal/execx"
@@ -45,6 +55,8 @@ type Options struct {
 	// Network lists the network scans (testssl.sh targets, Zeek log import)
 	// confirmed and audited by authz.Gate. nil or empty: no network scanning.
 	Network *authz.Grant
+	// Postgres says how the database collector logs in to granted PostgreSQL servers.
+	Postgres dbscan.PostgresOptions
 	// JobID is used when set (so the audit log and the job share it);
 	// otherwise a new random id is generated.
 	JobID      string
@@ -118,6 +130,13 @@ func BuildJob(ctx context.Context, agentID string, o Options) (*job.ScanJob, err
 	}
 	if dir := o.Network.ZeekLogDir(); dir != "" {
 		j.ToolOutputs = append(j.ToolOutputs, zeekOutputs(dir)...)
+	}
+	for _, t := range o.Network.DBPostgresTargets() {
+		fs, err := dbscan.ScanPostgres(ctx, t, o.Postgres)
+		j.Findings = append(j.Findings, fs...)
+		if err != nil {
+			j.Notes = append(j.Notes, "db-postgres "+t+": "+err.Error())
+		}
 	}
 	if n := guard.SanitizeJob(j); n > 0 {
 		j.Notes = append(j.Notes, fmt.Sprintf("guard: redacted %d value(s) in job before sending", n))
@@ -234,9 +253,139 @@ func LoadOrCreateIdentity(path string) (ed25519.PrivateKey, bool, error) {
 
 // ---- submission ---------------------------------------------------------------
 
-// Submit signs payload with priv and POSTs it to <ingestURL>/v1/jobs.
-func Submit(ctx context.Context, ingestURL string, priv ed25519.PrivateKey, payload []byte, sendPublicKey bool) (int, []byte, error) {
+// TLSOptions says how the agent checks the ingest server on an https:// URL.
+type TLSOptions struct {
+	// Pin is "sha256:<hex>" of the server certificate, as ingest logs it at start. When set, it is checked
+	// instead of any certificate authority, so a generated certificate needs no CA.
+	Pin string
+	// CAFile is a PEM bundle of certificate authorities to trust instead of the system ones.
+	CAFile string
+}
+
+// IdentityCertificate is a short-lived, self-signed TLS client certificate over the agent's own Ed25519
+// identity key. Ingest in mtls mode 'required' accepts a job only when this key is the key of the agent the
+// job is signed for, so the certificate adds no new secret: it is the identity key in TLS form.
+func IdentityCertificate(priv ed25519.PrivateKey, now time.Time) (tls.Certificate, error) {
 	pub := priv.Public().(ed25519.PublicKey)
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: job.AgentIDFromPublicKey(pub)},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, nil
+}
+
+// clientTLS is the TLS configuration for an https:// ingest URL.
+func clientTLS(priv ed25519.PrivateKey, o TLSOptions) (*tls.Config, error) {
+	cert, err := IdentityCertificate(priv, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("identity certificate: %w", err)
+	}
+	if o.Pin != "" && o.CAFile != "" {
+		return nil, errors.New("give -ingest-pin or -ingest-ca, not both: a pin replaces certificate authority checks")
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	if o.CAFile != "" {
+		pem, err := os.ReadFile(o.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%s: no PEM certificates", o.CAFile)
+		}
+		cfg.RootCAs = pool
+	}
+	if o.Pin != "" {
+		want, err := parsePin(o.Pin)
+		if err != nil {
+			return nil, err
+		}
+		// The pin replaces CA verification (a generated certificate has no CA), and is checked on every
+		// handshake against the exact certificate the server sent.
+		cfg.InsecureSkipVerify = true
+		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("ingest sent no certificate")
+			}
+			got := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if subtle.ConstantTimeCompare(got[:], want) != 1 {
+				return fmt.Errorf("ingest certificate sha256:%s does not match -ingest-pin", hex.EncodeToString(got[:]))
+			}
+			return nil
+		}
+	}
+	return cfg, nil
+}
+
+func parsePin(pin string) ([]byte, error) {
+	h, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(pin)), "sha256:")
+	b, err := hex.DecodeString(h)
+	if !ok || err != nil || len(b) != sha256.Size {
+		return nil, errors.New("-ingest-pin must be sha256: followed by 64 hex characters, as ingest logs it at start")
+	}
+	return b, nil
+}
+
+// checkIngestURL refuses to send a job in the clear to another machine.
+func checkIngestURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("ingest URL %q is not an absolute http(s) URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return u, nil
+	case "http":
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return u, nil
+		}
+		return nil, fmt.Errorf("ingest URL %s is plain http to another machine; use https:// with ingest in mtls mode 'required'", raw)
+	}
+	return nil, fmt.Errorf("ingest URL %q must start with http:// or https://", raw)
+}
+
+// withTLS is the default transport (proxy settings, timeouts) with cfg for TLS. A default transport that is
+// not an *http.Transport has been replaced on purpose, as the tests' network guard does, and is used as is.
+func withTLS(cfg *tls.Config) http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t := base.Clone()
+	t.TLSClientConfig = cfg
+	return t
+}
+
+// Submit signs payload with priv and POSTs it to <ingestURL>/v1/jobs. Plain http is allowed to this machine
+// only; an https:// URL also presents the agent's identity certificate and checks the server as o says.
+func Submit(ctx context.Context, ingestURL string, priv ed25519.PrivateKey, payload []byte, sendPublicKey bool, o TLSOptions) (int, []byte, error) {
+	pub := priv.Public().(ed25519.PublicKey)
+	u, err := checkIngestURL(ingestURL)
+	if err != nil {
+		return 0, nil, err
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	if u.Scheme == "https" {
+		cfg, err := clientTLS(priv, o)
+		if err != nil {
+			return 0, nil, err
+		}
+		client.Transport = withTLS(cfg)
+	} else if o.Pin != "" || o.CAFile != "" {
+		return 0, nil, errors.New("-ingest-pin and -ingest-ca need an https:// ingest URL")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ingestURL+"/v1/jobs", bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, err
@@ -247,7 +396,7 @@ func Submit(ctx context.Context, ingestURL string, priv ed25519.PrivateKey, payl
 	if sendPublicKey {
 		req.Header.Set(job.HeaderAgentPublicKey, job.EncodePublicKey(pub))
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

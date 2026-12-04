@@ -5,34 +5,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, deleteAgent, listAgents, registerAgent, restoreAgent, revokeAgent } from '../api/client'
 import { readConfig } from '../api/config'
 import type { Agent } from '../api/types'
+import { AdminAccess } from '../admin/AdminAccess'
+import { loadToken, saveToken } from '../admin/token'
 
 const config = readConfig()
 const apiHost = config.baseUrl.replace(/^[a-z]+:\/\//, '')
 const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const TOKEN_KEY = 'qsafe.adminToken'
 
 function formatDate(iso: string | undefined): string {
   if (!iso) return 'never'
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? 'unknown' : dateFmt.format(d)
-}
-
-// The admin token lives only in this tab's sessionStorage, never in localStorage.
-function loadToken(): string {
-  try {
-    return sessionStorage.getItem(TOKEN_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-function saveToken(token: string) {
-  try {
-    if (token) sessionStorage.setItem(TOKEN_KEY, token)
-    else sessionStorage.removeItem(TOKEN_KEY)
-  } catch {
-    // Storage blocked: the token still works until the page reloads.
-  }
 }
 
 type Load = { state: 'loading' } | { state: 'ok'; agents: Agent[] } | { state: 'error'; message: string }
@@ -51,8 +34,14 @@ export function AgentsPage() {
   const refresh = useCallback(async () => {
     try {
       setLoad({ state: 'ok', agents: await listAgents(config) })
-    } catch {
-      setLoad({ state: 'error', message: `Could not reach the ingest API at ${config.baseUrl}. Start it with make ingest, then reload.` })
+    } catch (err) {
+      setLoad({
+        state: 'error',
+        message:
+          err instanceof ApiError && err.status === 401
+            ? 'This ingest lists its agents only with the admin token. Unlock below.'
+            : `Could not reach the ingest API at ${config.baseUrl}. Start it with make ingest, then reload.`,
+      })
     }
   }, [])
 
@@ -109,7 +98,7 @@ export function AgentsPage() {
         {notice && <p className={`toast ${notice.tone}`}>{notice.text}</p>}
       </div>
 
-      <AdminAccess token={token} onUnlock={(t) => (saveToken(t), setToken(t), setNotice(null))} onLock={lock} />
+      <AdminAccess token={token} onUnlock={(t) => (saveToken(t), setToken(t), setNotice(null), void refresh())} onLock={lock} />
 
 
       <header className="sec">
@@ -219,61 +208,6 @@ export function AgentsPage() {
         }}
       />
     </div>
-  )
-}
-
-function AdminAccess({ token, onUnlock, onLock }: { token: string; onUnlock: (token: string) => void; onLock: () => void }) {
-  const [value, setValue] = useState('')
-
-  if (token) {
-    return (
-      <section className="panel admin-access" aria-label="Admin access">
-        <p>
-          <span className="led good" aria-hidden="true" /> Admin access unlocked for this tab.
-        </p>
-        <button type="button" className="button ghost small" onClick={onLock}>
-          Lock
-        </button>
-      </section>
-    )
-  }
-
-  return (
-    <form
-      className="panel admin-access"
-      aria-label="Admin access"
-      onSubmit={(e) => {
-        e.preventDefault()
-        const t = value.trim()
-        if (t) {
-          setValue('')
-          onUnlock(t)
-        }
-      }}
-    >
-      <div className="admin-copy">
-        <label htmlFor="admin-token" className="kicker">
-          Admin token
-        </label>
-        <p id="admin-token-help" className="note">
-          The <code>QSAFE_ADMIN_TOKEN</code> ingest was started with. It stays in this tab only and is cleared when you close it.
-        </p>
-      </div>
-      <div className="inline admin-input">
-        <input
-          id="admin-token"
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          aria-describedby="admin-token-help"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-        />
-        <button type="submit" className="button" disabled={!value.trim()}>
-          Unlock
-        </button>
-      </div>
-    </form>
   )
 }
 

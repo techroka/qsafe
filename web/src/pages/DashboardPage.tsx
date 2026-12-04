@@ -8,6 +8,8 @@ import { Icon } from '../components/Icon'
 import { Select } from '../components/Select'
 import { apiHost, config, formatDate, inAsset } from '../inventory/format'
 import { AssetsSection, ComponentsSection, FindingsSection, Readiness } from '../inventory/sections'
+import { ExportPanel } from '../inventory/ExportPanel'
+import { useAdmin } from '../admin/useAdmin'
 
 export function DashboardPage() {
   const [result, setResult] = useState<InventoryResult | null>(null)
@@ -65,6 +67,7 @@ type Filter = { kind: 'asset' | 'env'; value: string }
 function Inventory({ result }: { result: InventoryResult }) {
   const all = result.data
   const [filters, setFilters] = useState<Filter[]>([])
+  const admin = useAdmin(config, result.source === 'mock')
 
   const environments = useMemo(() => [...new Set(all.assets.map((a) => a.environment).filter(Boolean))].sort(), [all.assets])
 
@@ -101,7 +104,7 @@ function Inventory({ result }: { result: InventoryResult }) {
       {result.notice && (
         <p className="warn" role="status">
           {result.notice}
-          {!config.mock && (
+          {!config.mock && !result.locked && (
             <>
               {' '}
               Start it with <code>make ingest</code>, then refresh.
@@ -148,7 +151,14 @@ function Inventory({ result }: { result: InventoryResult }) {
       <Readiness n="01" components={data.components} findings={data.findings} />
       <AssetsSection n="02" assets={data.assets} components={data.components} findings={data.findings} />
       <ComponentsSection n="03" components={data.components} assets={all.assets} />
-      <FindingsSection n="04" findings={data.findings} assets={all.assets} />
+      <FindingsSection n="04" findings={data.findings} assets={all.assets} admin={admin} />
+
+      <header className="sec" id="reports">
+        <span className="ch-n">05</span>
+        <h2>Reports</h2>
+        <span className="sec-count">all assets</span>
+      </header>
+      <ExportPanel admin={admin} />
     </>
   )
 }

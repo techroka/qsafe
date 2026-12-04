@@ -13,6 +13,8 @@ DOCKER_GO = docker run --rm --network host -u $(shell id -u):$(shell id -g) \
 	-v "$(CURDIR)":/src -w /src -e HOME=/tmp \
 	-e GOCACHE=/src/.cache/go-build -e GOMODCACHE=/src/.cache/gomod \
 	-e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -e GOOS -e GOARCH -e QSAFE_TEST_DATABASE_URL \
+	-e QSAFE_TEST_OPENBAO_ADDR -e QSAFE_TEST_OPENBAO_ROLE_ID -e QSAFE_TEST_OPENBAO_SECRET_ID \
+	-e QSAFE_TEST_OPENBAO_OPERATOR_TOKEN -e QSAFE_TEST_OPENBAO_ALLOW_MIN_VERSION -e QSAFE_TEST_OPENBAO_ROOT_TOKEN \
 	$(GO_IMAGE)
 
 # build targets the host so bin/qsafe runs here even when compiled in docker.
@@ -31,7 +33,14 @@ endif
 -include .env
 QSAFE_DATABASE_URL ?= postgres://qsafe:qsafe-dev-password@127.0.0.1:55432/qsafe?sslmode=disable
 export QSAFE_DATABASE_URL QSAFE_S3_ENDPOINT QSAFE_S3_REGION QSAFE_S3_BUCKET QSAFE_S3_ACCESS_KEY \
-	QSAFE_S3_SECRET_KEY QSAFE_BLOB_DIR QSAFE_INGEST_ADDR QSAFE_PG_USER QSAFE_PG_PASSWORD QSAFE_PG_DB QSAFE_ADMIN_TOKEN
+	QSAFE_S3_SECRET_KEY QSAFE_BLOB_DIR QSAFE_INGEST_ADDR QSAFE_PG_USER QSAFE_PG_PASSWORD QSAFE_PG_DB QSAFE_ADMIN_TOKEN \
+	QSAFE_ENCRYPTION_ENABLED QSAFE_OPENBAO_ADDR QSAFE_OPENBAO_AUTH QSAFE_OPENBAO_ROLE_ID QSAFE_OPENBAO_SECRET_ID \
+	QSAFE_OPENBAO_SECRET_ID_FILE QSAFE_OPENBAO_TRANSIT_MOUNT QSAFE_OPENBAO_KEK_NAME QSAFE_OPENBAO_HMAC_KEY_NAME \
+	QSAFE_OPENBAO_CACERT QSAFE_OPENBAO_OPERATOR_TOKEN QSAFE_OPENBAO_OPERATOR_TOKEN_FILE QSAFE_OPENBAO_PORT \
+	QSAFE_OPENBAO_DEV_ROOT_TOKEN QSAFE_NOTIFY_ENABLED QSAFE_NOTIFY_MIN_RISK QSAFE_NOTIFY_TOP_N QSAFE_NOTIFY_TIMEOUT \
+	QSAFE_NOTIFY_CACERT QSAFE_NOTIFY_WEBHOOK_URLS QSAFE_NOTIFY_WEBHOOK_URLS_FILE QSAFE_NOTIFY_WEBHOOK_SECRET \
+	QSAFE_NOTIFY_WEBHOOK_SECRET_FILE QSAFE_NOTIFY_SMTP_ADDR QSAFE_NOTIFY_SMTP_FROM QSAFE_NOTIFY_SMTP_TO \
+	QSAFE_NOTIFY_SMTP_USERNAME QSAFE_NOTIFY_SMTP_PASSWORD QSAFE_NOTIFY_SMTP_PASSWORD_FILE QSAFE_NOTIFY_SMTP_TLS
 
 # WEB=0 skips the npm steps in test/lint.
 WEB ?= 1
@@ -46,7 +55,8 @@ PREFIX ?= $(HOME)/.local
 GIT_DESC := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 VERSION ?= $(GIT_DESC)$(if $(filter %-dirty,$(GIT_DESC)),+$(shell date -u +%Y%m%d.%H%M%S))
 
-.PHONY: help build dist install uninstall dev up down migrate ingest test test-integration lint fmt e2e check-spdx check-dco
+.PHONY: help build dist install uninstall dev up down migrate ingest test test-integration lint fmt e2e check-spdx check-dco \
+	openbao-up openbao-setup openbao-down test-openbao
 
 help: ## Show targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(firstword $(MAKEFILE_LIST)) | awk -F':.*?## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -93,6 +103,25 @@ test: ## Go unit tests (+ web tests if web/ exists)
 
 test-integration: ## Store integration test against the dev database
 	QSAFE_TEST_DATABASE_URL="$(QSAFE_DATABASE_URL)" $(GO) test -count=1 -run Integration -v ./store/
+
+OPENBAO_ADDR_DEV = http://127.0.0.1:$(or $(QSAFE_OPENBAO_PORT),58200)
+
+openbao-up: ## Start the dev OpenBao (127.0.0.1:58200, in-memory, fake root token)
+	$(COMPOSE) --profile openbao up -d --wait openbao
+
+openbao-setup: ## Configure dev OpenBao (transit keys, policies, AppRole); prints .env lines
+	BAO_ADDR=$(OPENBAO_ADDR_DEV) ./scripts/openbao-dev-setup.sh
+
+openbao-down: ## Stop only the dev OpenBao container (dev-mode state is in memory and is lost)
+	$(COMPOSE) --profile openbao stop openbao
+
+test-openbao: ## OpenBao integration tests (runs openbao-setup first; needs make openbao-up)
+	@mkdir -p .cache
+	@set -e; eval "$$(BAO_ADDR=$(OPENBAO_ADDR_DEV) ./scripts/openbao-dev-setup.sh --export)"; \
+	QSAFE_TEST_OPENBAO_ADDR="$$QSAFE_OPENBAO_ADDR" QSAFE_TEST_OPENBAO_ROLE_ID="$$QSAFE_OPENBAO_ROLE_ID" \
+	QSAFE_TEST_OPENBAO_SECRET_ID="$$QSAFE_OPENBAO_SECRET_ID" QSAFE_TEST_OPENBAO_OPERATOR_TOKEN="$$QSAFE_OPENBAO_OPERATOR_TOKEN" \
+	QSAFE_TEST_OPENBAO_ROOT_TOKEN="$${QSAFE_OPENBAO_DEV_ROOT_TOKEN:-qsafe-dev-root-token-not-secret}" \
+	$(GO) test -count=1 -run OpenBao -v ./crypto/openbao/
 
 lint: check-spdx ## SPDX headers + go vet + gofmt check (+ web lint if present)
 	@mkdir -p .cache

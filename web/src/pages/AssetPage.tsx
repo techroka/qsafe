@@ -9,10 +9,13 @@ import { Icon } from '../components/Icon'
 import { RiskPill } from '../components/Pills'
 import { apiHost, config, formatDate, inAsset } from '../inventory/format'
 import { AssetsSection, ComponentsSection, FindingsSection, Readiness } from '../inventory/sections'
+import { ExportPanel } from '../inventory/ExportPanel'
+import { useAdmin } from '../admin/useAdmin'
 
 export function AssetPage() {
   const { id = '' } = useParams()
   const [result, setResult] = useState<InventoryResult | null>(null)
+  const admin = useAdmin(config, result?.source === 'mock')
 
   useEffect(() => {
     let cancelled = false
@@ -168,7 +171,14 @@ export function AssetPage() {
       <Readiness n="01" components={components} findings={findings} />
       {apps.length > 0 && <AssetsSection n="02" title={asset.kind === 'host' ? 'Applications on this host' : 'Related assets'} assets={apps} components={components} findings={findings} />}
       <ComponentsSection n={apps.length > 0 ? '03' : '02'} components={components} assets={all.assets} />
-      <FindingsSection n={apps.length > 0 ? '04' : '03'} findings={findings} assets={all.assets} />
+      <FindingsSection n={apps.length > 0 ? '04' : '03'} findings={findings} assets={all.assets} admin={admin} />
+
+      <header className="sec" id="reports">
+        <span className="ch-n">{apps.length > 0 ? '05' : '04'}</span>
+        <h2>Reports</h2>
+        <span className="sec-count">this asset</span>
+      </header>
+      <ExportPanel admin={admin} assetId={asset.id} assetName={asset.name} />
 
       <p className="mono report-foot">
         Generated {formatDate(new Date().toISOString())} from {result.source === 'api' ? apiHost : 'sample data'}. QSafe is a self-assessment aid, not an

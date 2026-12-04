@@ -36,6 +36,27 @@ describe('loadInventory', () => {
     expect(result.source).toBe('mock')
   })
 
+  it('sends the unlocked admin token with every listing', async () => {
+    vi.stubGlobal('sessionStorage', { getItem: () => 'tok-0123456789abcdef', setItem: vi.fn(), removeItem: vi.fn() })
+    try {
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ items: [] }))
+      await loadInventory({ ...base, mock: false, fetchImpl })
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+      for (const [, init] of fetchImpl.mock.calls) expect(init.headers.Authorization).toBe('Bearer tok-0123456789abcdef')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows no sample data when ingest asks for the admin token', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ error: 'missing or wrong admin token' }, 401))
+    const result = await loadInventory({ ...base, mock: false, fetchImpl })
+    expect(result.locked).toBe(true)
+    expect(result.data.assets).toEqual([])
+    expect(result.notice).toMatch(/admin token/)
+    expect(fetchImpl.mock.calls[0]?.[1].headers.Authorization).toBeUndefined()
+  })
+
   it('returns live data from the three endpoints, accepting arrays or { items }', async () => {
     const fetchImpl = vi.fn(async (url: string | URL | Request) => {
       const path = String(url).replace('http://api.test', '')

@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"qsafe/blob"
+	"qsafe/job"
 	"qsafe/normaliser"
+	"qsafe/notify"
 	"qsafe/store"
 )
 
@@ -25,10 +27,10 @@ import (
 const (
 	// MTLSDevLoopback: plain HTTP, only loopback clients may submit jobs.
 	MTLSDevLoopback = "dev-loopback"
-	// MTLSRequired: TODO(mtls) - not implemented yet. Production must
-	// terminate TLS with client-certificate verification and bind each
-	// client certificate to a registered agent id. Selecting this mode
-	// currently refuses to start rather than silently running without it.
+	// MTLSRequired: HTTPS (TLS 1.3) on any address. Job submission needs the
+	// agent's identity certificate, which must carry the same Ed25519 key as
+	// the agent id it submits for (see tls.go). Agent management needs the
+	// admin token, over TLS, from any address.
 	MTLSRequired = "required"
 )
 
@@ -40,8 +42,11 @@ type Config struct {
 	MaxSkew      time.Duration
 	MaxBodyBytes int64
 	CORSOrigins  []string
-	// AdminToken guards agent management (register, revoke, restore, delete); empty disables it.
+	// AdminToken guards the admin API: agent management, exports, CBOM
+	// downloads and triage changes; empty disables it.
 	AdminToken string
+	// Encryption reports (in /healthz) that envelope encryption at rest is on.
+	Encryption bool
 }
 
 // Repository is everything the server needs from storage.
@@ -51,10 +56,19 @@ type Repository interface {
 	ReplayGuard
 	SaveResult(ctx context.Context, in store.SaveInput) (store.SaveSummary, error)
 	FailJob(ctx context.Context, id, msg string)
-	ListAssets(ctx context.Context) ([]store.AssetView, error)
+	RecordRawObject(ctx context.Context, jobID, uri string, kekVersion *int) error
+	ListAssets(ctx context.Context, f store.AssetFilter) ([]store.AssetView, error)
 	ListComponents(ctx context.Context, f store.ComponentFilter) ([]store.ComponentView, error)
 	ListFindings(ctx context.Context, assetID string) ([]store.FindingView, error)
 	Ping(ctx context.Context) error
+	ReportRepository
+}
+
+// Notifier receives a summary of each saved job's new and reopened
+// findings. Enqueue must not block (notify.Notifier queues and sends in the
+// background; a nil *notify.Notifier is a valid disabled notifier).
+type Notifier interface {
+	Enqueue(ev notify.Event) bool
 }
 
 // Server is the ingest HTTP API.
@@ -64,6 +78,8 @@ type Server struct {
 	Blob     blob.Store
 	Verifier *Verifier
 	Log      *slog.Logger
+	// Notifier, when set, is told about new findings after each saved job.
+	Notifier Notifier
 }
 
 // New builds a server.
@@ -91,7 +107,13 @@ func (c Config) CheckBind() error {
 		}
 		return nil
 	case MTLSRequired:
-		return errors.New("mtls mode 'required' is not implemented yet (TODO: client-cert verification bound to agent ids); use dev-loopback for development")
+		if c.DevAutoEnrol {
+			return errors.New("-dev-auto-enrol is for dev-loopback only; register agents explicitly in mtls mode 'required'")
+		}
+		if c.AdminToken == "" {
+			return errors.New("mtls mode 'required' listens on the network, so its data is read with the admin token: set QSAFE_ADMIN_TOKEN (try: openssl rand -hex 32)")
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown mtls mode %q", c.MTLSMode)
 }
@@ -101,10 +123,15 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("POST /v1/jobs", s.postJob)
-	mux.HandleFunc("GET /v1/assets", s.listAssets)
-	mux.HandleFunc("GET /v1/components", s.listComponents)
-	mux.HandleFunc("GET /v1/findings", s.listFindings)
-	mux.HandleFunc("GET /v1/agents", s.listAgents)
+	mux.HandleFunc("GET /v1/assets", s.readable(s.listAssets))
+	mux.HandleFunc("GET /v1/components", s.readable(s.listComponents))
+	mux.HandleFunc("GET /v1/findings", s.readable(s.listFindings))
+	mux.HandleFunc("GET /v1/findings/{id}/history", s.readable(s.triageHistory))
+	mux.HandleFunc("PATCH /v1/findings/{id}/triage", s.requireAdmin(s.setTriage))
+	mux.HandleFunc("GET /v1/export/{what}", s.requireAdmin(s.export))
+	mux.HandleFunc("GET /v1/snapshots/{id}/cbom", s.requireAdmin(s.snapshotCBOM))
+	mux.HandleFunc("GET /v1/assets/{id}/cbom", s.requireAdmin(s.assetCBOM))
+	mux.HandleFunc("GET /v1/agents", s.readable(s.listAgents))
 	mux.HandleFunc("POST /v1/agents", s.requireAdmin(s.registerAgent))
 	mux.HandleFunc("POST /v1/agents/{id}/revoke", s.requireAdmin(s.setRevoked(true)))
 	mux.HandleFunc("POST /v1/agents/{id}/restore", s.requireAdmin(s.setRevoked(false)))
@@ -119,19 +146,22 @@ func (s *Server) cors(next http.Handler) http.Handler {
 			allowed[o] = true
 		}
 	}
-	// Browsers may read the GET endpoints and manage agents; job submission
-	// (POST /v1/jobs) stays out of reach of web pages.
+	// Browsers may read the GET endpoints and use the admin API (agents,
+	// exports, CBOM downloads, triage); job submission (POST /v1/jobs) stays
+	// out of reach of web pages.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		agents := isAgentsPath(r.URL.Path)
-		if o := r.Header.Get("Origin"); o != "" && allowed[o] && (agents || r.Method != http.MethodPost) {
+		admin := isAdminPath(r.URL.Path)
+		if o := r.Header.Get("Origin"); o != "" && allowed[o] && (admin || r.Method != http.MethodPost) {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Vary", "Origin")
-			if agents {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization")
+			if admin {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, "+ActorHeader)
+				w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition")
 			} else {
+				// Authorization too: in mtls mode 'required' the listings are read with the admin token.
 				w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization")
 			}
 		}
 		if r.Method == http.MethodOptions {
@@ -156,7 +186,8 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	if err := s.Repo.Ping(ctx); err != nil {
 		db, status = "error", http.StatusServiceUnavailable
 	}
-	writeJSON(w, status, map[string]string{"status": map[bool]string{true: "ok", false: "degraded"}[status == 200], "db": db, "blob": s.Blob.Kind(), "mtls_mode": s.mode()})
+	writeJSON(w, status, map[string]string{"status": map[bool]string{true: "ok", false: "degraded"}[status == 200], "db": db, "blob": s.Blob.Kind(),
+		"mtls_mode": s.mode(), "encryption": map[bool]string{true: "on", false: "off"}[s.Cfg.Encryption]})
 }
 
 func (s *Server) mode() string {
@@ -176,10 +207,28 @@ type JobResponse struct {
 }
 
 func (s *Server) postJob(w http.ResponseWriter, r *http.Request) {
-	// TODO(mtls): in 'required' mode the verified client certificate must map
-	// to the X-QSafe-Agent-Id. Until then only loopback clients are trusted.
-	if s.mode() == MTLSDevLoopback && !IsLoopback(r.RemoteAddr) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev-loopback mode: only loopback clients may submit jobs"})
+	switch s.mode() {
+	case MTLSDevLoopback:
+		if !IsLoopback(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev-loopback mode: only loopback clients may submit jobs"})
+			return
+		}
+	case MTLSRequired:
+		// The certificate's key must be the key of the agent the job claims to come from. The job signature
+		// is then checked against the registered key for that id, so both have to agree.
+		certAgent, err := AgentFromClientCert(r, time.Now())
+		if err != nil {
+			s.Log.Warn("job rejected", "status", http.StatusUnauthorized, "reason", err.Error(), "remote", r.RemoteAddr)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			return
+		}
+		if claimed := r.Header.Get(job.HeaderAgentID); claimed != certAgent {
+			s.Log.Warn("job rejected", "status", http.StatusForbidden, "reason", "certificate is for another agent", "cert_agent", certAgent, "claimed", claimed, "remote", r.RemoteAddr)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "client certificate belongs to agent " + certAgent + ", not " + claimed})
+			return
+		}
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unknown mtls mode"})
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Cfg.MaxBodyBytes))
@@ -201,11 +250,25 @@ func (s *Server) postJob(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := "jobs/" + j.AgentID + "/" + j.JobID + ".json"
-	uri, err := s.Blob.Put(ctx, key, body, "application/json")
+	var uri string
+	var rawVer *int
+	if vp, ok := s.Blob.(blob.VersionedPutter); ok { // encrypted at rest
+		var v int
+		uri, v, err = vp.PutVersioned(ctx, key, body, "application/json")
+		rawVer = &v
+	} else {
+		uri, err = s.Blob.Put(ctx, key, body, "application/json")
+	}
 	if err != nil {
 		s.Repo.FailJob(ctx, j.JobID, "store raw payload: "+err.Error())
 		s.Log.Error("blob put failed", "err", err, "job", j.JobID)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not store raw payload"})
+		return
+	}
+	if err := s.Repo.RecordRawObject(ctx, j.JobID, uri, rawVer); err != nil {
+		s.Repo.FailJob(ctx, j.JobID, "record raw payload: "+err.Error())
+		s.Log.Error("record raw payload failed", "err", err, "job", j.JobID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not record raw payload"})
 		return
 	}
 	bom, notes, err := normaliser.FromJob(j)
@@ -215,14 +278,16 @@ func (s *Server) postJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notes = append(append([]string{}, j.Notes...), notes...)
-	sum, err := s.Repo.SaveResult(ctx, store.SaveInput{JobID: j.JobID, Asset: j.Asset, BOM: bom, Findings: j.Findings, RawURI: uri, Notes: notes})
+	sum, err := s.Repo.SaveResult(ctx, store.SaveInput{JobID: j.JobID, Asset: j.Asset, BOM: bom, Findings: j.Findings, RawURI: uri, RawKEKVersion: rawVer, Notes: notes})
 	if err != nil {
 		s.Repo.FailJob(ctx, j.JobID, "save: "+err.Error())
 		s.Log.Error("save failed", "err", err, "job", j.JobID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save result"})
 		return
 	}
-	s.Log.Info("job accepted", "job", j.JobID, "agent", j.AgentID, "components", sum.Components, "findings", sum.Findings, "raw", uri)
+	s.Log.Info("job accepted", "job", j.JobID, "agent", j.AgentID, "components", sum.Components, "findings", sum.Findings,
+		"new_findings", sum.NewFindings, "reopened", sum.Reopened, "raw", uri)
+	s.notify(j.JobID, j.Asset.Hostname, j.Asset.Application, sum)
 	writeJSON(w, http.StatusAccepted, JobResponse{JobID: j.JobID, Status: "processed", RawURI: uri, Summary: sum, Notes: notes})
 }
 
@@ -231,7 +296,13 @@ type list[T any] struct {
 }
 
 func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Repo.ListAssets(r.Context())
+	q := r.URL.Query()
+	f := store.AssetFilter{Name: strings.TrimSpace(q.Get("name")), Kind: q.Get("kind")}
+	if f.Kind != "" && f.Kind != "host" && f.Kind != "application" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind must be host or application"})
+		return
+	}
+	items, err := s.Repo.ListAssets(r.Context(), f)
 	if err != nil {
 		s.Log.Error("list assets", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})

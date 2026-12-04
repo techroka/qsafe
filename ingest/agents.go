@@ -36,17 +36,41 @@ func CheckAdminToken(token string) error {
 	return nil
 }
 
-func isAgentsPath(p string) bool { return p == "/v1/agents" || strings.HasPrefix(p, "/v1/agents/") }
+// isAdminPath reports whether p belongs to the admin API (agent
+// management, exports, CBOM downloads, triage changes), for CORS.
+func isAdminPath(p string) bool {
+	switch {
+	case p == "/v1/agents", strings.HasPrefix(p, "/v1/agents/"), strings.HasPrefix(p, "/v1/export/"):
+		return true
+	case strings.HasPrefix(p, "/v1/findings/") && strings.HasSuffix(p, "/triage"):
+		return true
+	case (strings.HasPrefix(p, "/v1/snapshots/") || strings.HasPrefix(p, "/v1/assets/")) && strings.HasSuffix(p, "/cbom"):
+		return true
+	}
+	return false
+}
+
+// readable guards the inventory reads. On loopback (dev-loopback) they stay open, as only this machine can
+// reach them. In mtls mode 'required' ingest listens on the network, where the assets, findings and triage
+// would map a whole estate's weak cryptography for anyone who can reach the port, so they need the admin token.
+func (s *Server) readable(next http.HandlerFunc) http.HandlerFunc {
+	if s.mode() != MTLSRequired {
+		return next
+	}
+	return s.requireAdmin(next)
+}
 
 // requireAdmin allows a request only with the configured bearer token.
+// There is no per-user authentication: everyone holding the token is the
+// same principal (store.ActorAdminToken).
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.Cfg.AdminToken == "" {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "agent management is disabled: start ingest with QSAFE_ADMIN_TOKEN set"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "the admin API (agent management, exports, triage) is disabled: start ingest with QSAFE_ADMIN_TOKEN set"})
 			return
 		}
 		if s.mode() == MTLSDevLoopback && !IsLoopback(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev-loopback mode: only loopback clients may manage agents"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev-loopback mode: only loopback clients may use the admin API"})
 			return
 		}
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

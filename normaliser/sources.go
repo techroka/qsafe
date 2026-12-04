@@ -463,6 +463,55 @@ func (b *Builder) AddFindings(fs []job.Finding) {
 			if f.Params["psk_present"] == "true" {
 				b.byRef[ref].notes["PresharedKey configured: symmetric PSK mixed into handshake gives some harvest-now-decrypt-later protection"] = true
 			}
+		case "db-tls":
+			occ.AdditionalContext = f.Params["engine"]
+			if f.Params["tls"] == "refused" {
+				ref := b.AddProtocol("other", "", "PostgreSQL without TLS", nil, nil, occ, src)
+				b.byRef[ref].notes["server does not offer TLS: logins and data cross the network in the clear"] = true
+				continue
+			}
+			var refs []string
+			if g := f.Params["group"]; g != "" {
+				refs = append(refs, b.AddAlgorithm(g, HintKeyAgree, 0, occ, src))
+			}
+			var suites []CipherSuite
+			if cs := f.Params["cipher_suite"]; cs != "" {
+				suites = append(suites, b.suite(cs, nil, occ, src))
+			}
+			v := f.Params["protocol"]
+			ref := b.AddProtocol("tls", v, "TLS "+v, suites, refs, occ, src)
+			b.byRef[ref].notes["negotiated by the QSafe agent with the database server"] = true
+		case "db-tls-certificate":
+			occ.AdditionalContext = f.Params["engine"] + " server certificate"
+			bits, _ := strconv.Atoi(f.Params["bits"])
+			b.AddCertificate(CertInfo{
+				Subject: f.Params["subject"], Issuer: f.Params["issuer"], NotBefore: f.Params["not_before"], NotAfter: f.Params["not_after"],
+				Serial: f.Params["serial"], Fingerprint: f.Params["fingerprint"], SignatureAlgorithm: f.Params["signature_algorithm"],
+				KeyAlgorithm: f.Params["key_algorithm"], KeyBits: bits, Curve: f.Params["curve"],
+			}, occ, src)
+		case "db-tls-config":
+			occ.AdditionalContext = f.Params["engine"] + " ssl settings"
+			if f.Params["ssl"] != "on" {
+				continue
+			}
+			var refs []string
+			for _, g := range strings.FieldsFunc(f.Params["groups"], func(r rune) bool { return r == ':' || r == ',' }) {
+				refs = append(refs, b.AddAlgorithm(strings.TrimSpace(g), HintKeyAgree, 0, occ, src))
+			}
+			ref := b.AddProtocol("tls", "", "PostgreSQL TLS settings", nil, refs, occ, src)
+			e := b.byRef[ref]
+			if m := f.Params["min_protocol"]; m != "" {
+				e.notes["ssl_min_protocol_version = "+m] = true
+				if m == "TLSv1" || m == "TLSv1.1" {
+					e.notes["allows TLS versions below 1.2, which are deprecated"] = true
+				}
+			}
+			if c := f.Params["ciphers"]; c != "" {
+				e.notes["ssl_ciphers = "+c+" (applies to TLS 1.2 and below)"] = true
+			}
+		case "db-password-hash":
+			occ.AdditionalContext = f.Params["engine"] + " password_encryption"
+			b.AddAlgorithm(f.Params["algorithm"], HintHash, 0, occ, src)
 		case "vpn-strongswan":
 			ptype, name := "ike", "IKEv2"
 			if k := f.Params["kind"]; k == "esp" || k == "ah" {

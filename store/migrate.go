@@ -80,6 +80,11 @@ func Migrations() ([]Migration, error) {
 
 const migrationLockID = 727274 // arbitrary advisory lock key
 
+// CurrentSchema is the migration version ingest, qsafe crypto and qsafe
+// report need: 0003 adds finding keys and triage, whose tables are part of
+// the encrypted-column inventory.
+const CurrentSchema = 3
+
 // MigrateUp applies all pending migrations and returns the versions applied.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool) ([]int, error) {
 	ms, err := Migrations()

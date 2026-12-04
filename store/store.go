@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"qsafe/crypto/envelope"
 	"qsafe/job"
 	"qsafe/normaliser"
 )
@@ -29,6 +30,9 @@ var (
 // Store is the Postgres repository.
 type Store struct {
 	Pool *pgxpool.Pool
+	// Enc enables envelope encryption of sensitive fields (nil: disabled,
+	// values are stored in plaintext as before).
+	Enc *envelope.Encryptor
 }
 
 // Open connects to Postgres.
@@ -129,7 +133,10 @@ type SaveInput struct {
 	BOM      *normaliser.BOM
 	Findings []job.Finding
 	RawURI   string
-	Notes    []string
+	// RawKEKVersion is the KEK version of the encrypted raw payload; nil
+	// when the payload was stored in plaintext.
+	RawKEKVersion *int
+	Notes         []string
 }
 
 // SaveSummary reports what was written.
@@ -140,100 +147,264 @@ type SaveSummary struct {
 	Occurrences     int    `json:"occurrences"`
 	Findings        int    `json:"findings"`
 	Vulnerabilities int    `json:"vulnerabilities"`
+	// NewFindings counts findings whose stable identity (finding_key) was
+	// never seen on this asset before; Reopened counts resolved findings
+	// (and vulnerabilities) that reappeared and were set back to open.
+	NewFindings int `json:"new_findings"`
+	Reopened    int `json:"reopened"`
+	// Baseline is set when the asset's previous scan has no comparable
+	// finding keys (it predates migration 0003, or encryption at rest was
+	// switched on or off since): nothing is reported as new for this job.
+	Baseline bool `json:"baseline,omitempty"`
+	// Changes lists the new and reopened agent findings, for notifications.
+	Changes []FindingChange `json:"-"`
+}
+
+// FindingChange is an agent finding that is new on its asset or reappeared
+// after being resolved. It carries classification only: no path, params or
+// evidence.
+type FindingChange struct {
+	ID          string
+	Type        string
+	Collector   string
+	Algorithm   string
+	QuantumRisk string
+	RiskReason  string
+	Severity    string
+	Reopened    bool
+}
+
+// assetRow is a host or application asset ready to upsert.
+type assetRow struct {
+	id, kind, name string // id is used only if the row is new
+	enc            *field
+	bidx           *string
+}
+
+type occurrenceRow struct {
+	id                string
+	location, context *field
+	line              *int
+}
+
+type componentRow struct {
+	id          string
+	props       *field
+	occurrences []occurrenceRow
+}
+
+type findingRow struct {
+	id                     string
+	key                    string
+	path, params, evidence *field
+}
+
+// preparedSave holds every id and (possibly sealed) sensitive value of one
+// job, computed before the transaction so OpenBao is not called while rows
+// are locked.
+type preparedSave struct {
+	host, app  *assetRow
+	snapshotID string
+	cbom       *field
+	components []componentRow
+	findings   []findingRow
+	vulnKeys   []string
+	notes      *field
+}
+
+func (s *Store) prepareSave(ctx context.Context, in SaveInput) (*preparedSave, error) {
+	sl := s.newSealer()
+	p := &preparedSave{snapshotID: newUUID()}
+	host := in.Asset.Hostname
+	if host == "" {
+		host = "unknown-host"
+	}
+	p.host = &assetRow{id: newUUID(), kind: "host", name: host}
+	if in.Asset.Application != "" {
+		p.app = &assetRow{id: newUUID(), kind: "application", name: in.Asset.Application}
+	}
+	for _, a := range []*assetRow{p.host, p.app} {
+		if a == nil || s.Enc == nil {
+			continue
+		}
+		a.enc = sl.text("assets", "name", a.id, a.name)
+		domain, norm := assetIndexInput(a.kind, a.name)
+		h, err := s.Enc.BlindIndex(ctx, domain, norm)
+		if err != nil {
+			return nil, err
+		}
+		a.bidx = &h[0]
+	}
+	cbom, err := json.Marshal(in.BOM)
+	if err != nil {
+		return nil, err
+	}
+	p.cbom = sl.json("snapshots", "cbom", p.snapshotID, cbom)
+	for _, c := range in.BOM.Components {
+		props := map[string]string{}
+		for _, pr := range c.Properties {
+			props[pr.Name] = pr.Value
+		}
+		pj, _ := json.Marshal(props)
+		cr := componentRow{id: newUUID()}
+		cr.props = sl.json("crypto_components", "properties", cr.id, pj)
+		if c.Evidence != nil {
+			for _, o := range c.Evidence.Occurrences {
+				or := occurrenceRow{id: newUUID()}
+				if o.Line > 0 {
+					l := o.Line
+					or.line = &l
+				}
+				// location is NOT NULL in the legacy schema: "" is kept as a value.
+				or.location = sl.textAlways("component_occurrences", "location", or.id, o.Location)
+				or.context = sl.text("component_occurrences", "context", or.id, o.AdditionalContext)
+				cr.occurrences = append(cr.occurrences, or)
+			}
+		}
+		p.components = append(p.components, cr)
+	}
+	identities := make([]string, 0, len(in.Findings)+len(in.BOM.Vulnerabilities))
+	for _, f := range in.Findings {
+		identities = append(identities, findingIdentity(f.Type, f.Collector, f.Algorithm, f.Path, f.Params))
+	}
+	for _, v := range in.BOM.Vulnerabilities {
+		pkg, ref := vulnPackageRef(v)
+		identities = append(identities, vulnIdentity(v.ID, pkg, ref))
+	}
+	keys, err := s.findingKeys(ctx, identities)
+	if err != nil {
+		return nil, fmt.Errorf("finding keys: %w", err)
+	}
+	p.vulnKeys = keys[len(in.Findings):]
+	for i, f := range in.Findings {
+		fr := findingRow{id: newUUID(), key: keys[i]}
+		pj, _ := json.Marshal(f.Params)
+		fr.path = sl.textAlways("findings", "path", fr.id, f.Path)
+		fr.params = sl.json("findings", "params", fr.id, pj)
+		fr.evidence = sl.text("findings", "evidence", fr.id, f.Evidence)
+		p.findings = append(p.findings, fr)
+	}
+	notes, _ := json.Marshal(nonNil(in.Notes))
+	p.notes = sl.json("scan_jobs", "notes", in.JobID, notes)
+	if err := sl.seal(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // SaveResult writes assets, snapshot, components, occurrences, findings and
-// vulnerabilities in one transaction and marks the job processed.
+// vulnerabilities in one transaction and marks the job processed. With
+// encryption enabled the sensitive fields are sealed first (see crypto.go).
 func (s *Store) SaveResult(ctx context.Context, in SaveInput) (SaveSummary, error) {
 	var sum SaveSummary
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		assetID, err := upsertAssets(ctx, tx, in.Asset)
+	p, err := s.prepareSave(ctx, in)
+	if err != nil {
+		return sum, err
+	}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		assetID, err := upsertAssets(ctx, tx, in.Asset, p)
 		if err != nil {
 			return err
 		}
 		sum.AssetID = assetID
-		cbom, err := json.Marshal(in.BOM)
+		seen, baseline, err := s.previousKeys(ctx, tx, assetID, p)
 		if err != nil {
-			return err
+			return fmt.Errorf("finding history: %w", err)
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO snapshots (scan_job_id, asset_id, spec_version, cbom) VALUES ($1,$2,$3,$4) RETURNING id`,
-			in.JobID, assetID, in.BOM.SpecVersion, cbom).Scan(&sum.SnapshotID); err != nil {
+		sum.Baseline = baseline
+		if err := tx.QueryRow(ctx, `INSERT INTO snapshots (id, scan_job_id, asset_id, spec_version, cbom, cbom_enc) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+			p.snapshotID, in.JobID, assetID, in.BOM.SpecVersion, p.cbom.Plain(), p.cbom.Enc()).Scan(&sum.SnapshotID); err != nil {
 			return fmt.Errorf("snapshot: %w", err)
 		}
-		for _, c := range in.BOM.Components {
-			props := map[string]string{}
-			for _, p := range c.Properties {
-				props[p.Name] = p.Value
-			}
-			pj, _ := json.Marshal(props)
+		for i, c := range in.BOM.Components {
+			cr := p.components[i]
 			var prim, pset *string
 			var nist *int
 			if c.CryptoProperties != nil && c.CryptoProperties.AlgorithmProperties != nil {
 				ap := c.CryptoProperties.AlgorithmProperties
 				prim, pset, nist = nilIfEmpty(ap.Primitive), nilIfEmpty(ap.ParameterSetIdentifier), ap.NISTQuantumSecurityLevel
 			}
-			var compID string
-			err := tx.QueryRow(ctx, `INSERT INTO crypto_components
-				(snapshot_id, asset_id, bom_ref, component_type, asset_type, name, version, purl, primitive, parameter_set,
-				 nist_quantum_level, quantum_risk, classical_status, dedupe_key, properties)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
-				sum.SnapshotID, assetID, c.BOMRef, c.Type, nilIfEmpty(c.AssetType()), c.Name, nilIfEmpty(c.Version), nilIfEmpty(c.PURL),
+			_, err := tx.Exec(ctx, `INSERT INTO crypto_components
+				(id, snapshot_id, asset_id, bom_ref, component_type, asset_type, name, version, purl, primitive, parameter_set,
+				 nist_quantum_level, quantum_risk, classical_status, dedupe_key, properties, properties_enc)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+				cr.id, sum.SnapshotID, assetID, c.BOMRef, c.Type, nilIfEmpty(c.AssetType()), c.Name, nilIfEmpty(c.Version), nilIfEmpty(c.PURL),
 				prim, pset, nist, nilIfEmpty(c.Prop(normaliser.PropQuantumRisk)), nilIfEmpty(c.Prop(normaliser.PropClassicalStatus)),
-				c.Prop(normaliser.PropDedupeKey), pj).Scan(&compID)
+				c.Prop(normaliser.PropDedupeKey), cr.props.Plain(), cr.props.Enc())
 			if err != nil {
 				return fmt.Errorf("component %s: %w", c.Name, err)
 			}
 			sum.Components++
-			if c.Evidence != nil {
-				for _, o := range c.Evidence.Occurrences {
-					var line *int
-					if o.Line > 0 {
-						l := o.Line
-						line = &l
-					}
-					if _, err := tx.Exec(ctx, `INSERT INTO component_occurrences (component_id, location, line, context, sources) VALUES ($1,$2,$3,$4,$5)`,
-						compID, o.Location, line, nilIfEmpty(o.AdditionalContext), nilIfEmpty(c.Prop(normaliser.PropSources))); err != nil {
-						return err
-					}
-					sum.Occurrences++
+			for _, o := range cr.occurrences {
+				if _, err := tx.Exec(ctx, `INSERT INTO component_occurrences (id, component_id, location, location_enc, line, context, context_enc, sources)
+					VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+					o.id, cr.id, o.location.Plain(), o.location.Enc(), o.line, o.context.Plain(), o.context.Enc(),
+					nilIfEmpty(c.Prop(normaliser.PropSources))); err != nil {
+					return err
 				}
+				sum.Occurrences++
 			}
 		}
-		for _, f := range in.Findings {
+		changed := map[string]bool{} // finding keys already listed in Changes
+		rowByKey := map[string]string{}
+		for i, f := range in.Findings {
+			fr := p.findings[i]
 			risk, reason := normaliser.FindingRisk(f)
-			pj, _ := json.Marshal(f.Params)
-			if _, err := tx.Exec(ctx, `INSERT INTO findings (snapshot_id, scan_job_id, asset_id, type, collector, path, algorithm, params, evidence, quantum_risk, risk_reason)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-				sum.SnapshotID, in.JobID, assetID, f.Type, f.Collector, f.Path, nilIfEmpty(f.Algorithm), pj, nilIfEmpty(f.Evidence), risk, nilIfEmpty(reason)); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO findings (id, snapshot_id, scan_job_id, asset_id, type, collector, path, path_enc, algorithm,
+				params, params_enc, evidence, evidence_enc, quantum_risk, risk_reason, finding_key)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+				fr.id, sum.SnapshotID, in.JobID, assetID, f.Type, f.Collector, fr.path.Plain(), fr.path.Enc(), nilIfEmpty(f.Algorithm),
+				fr.params.Plain(), fr.params.Enc(), fr.evidence.Plain(), fr.evidence.Enc(), risk, nilIfEmpty(reason), fr.key); err != nil {
 				return fmt.Errorf("finding: %w", err)
 			}
 			sum.Findings++
+			if _, dup := rowByKey[fr.key]; !dup {
+				rowByKey[fr.key] = fr.id
+			}
+			if !baseline && !seen[fr.key] && !changed[fr.key] {
+				changed[fr.key] = true
+				sum.NewFindings++
+				sum.Changes = append(sum.Changes, FindingChange{ID: fr.id, Type: f.Type, Collector: f.Collector, Algorithm: f.Algorithm,
+					QuantumRisk: risk, RiskReason: reason, Severity: SeverityForRisk(risk)})
+			}
 		}
-		for _, v := range in.BOM.Vulnerabilities {
-			sev, ref, pkg, url := "", "", "", ""
+		for i, v := range in.BOM.Vulnerabilities {
+			sev, url := "", ""
+			pkg, ref := vulnPackageRef(v)
 			if len(v.Ratings) > 0 {
 				sev = v.Ratings[0].Severity
-			}
-			if len(v.Affects) > 0 {
-				ref = v.Affects[0].Ref
-			}
-			for _, p := range v.Properties {
-				if p.Name == "qsafe:package" {
-					pkg = p.Value
-				}
 			}
 			if v.Source != nil {
 				url = v.Source.URL
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO vulnerabilities (snapshot_id, asset_id, vuln_id, severity, package, component_bom_ref, recommendation, source_url)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, sum.SnapshotID, assetID, v.ID, sev, pkg, ref, nilIfEmpty(v.Recommendation), nilIfEmpty(url)); err != nil {
+			id := newUUID()
+			if _, err := tx.Exec(ctx, `INSERT INTO vulnerabilities (id, snapshot_id, asset_id, vuln_id, severity, package, component_bom_ref, recommendation, source_url, finding_key)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, sum.SnapshotID, assetID, v.ID, sev, pkg, ref, nilIfEmpty(v.Recommendation), nilIfEmpty(url), p.vulnKeys[i]); err != nil {
 				return err
+			}
+			if _, dup := rowByKey[p.vulnKeys[i]]; !dup {
+				rowByKey[p.vulnKeys[i]] = id
 			}
 			sum.Vulnerabilities++
 		}
-		notes, _ := json.Marshal(nonNil(in.Notes))
-		_, err = tx.Exec(ctx, `UPDATE scan_jobs SET status='processed', processed_at=now(), asset_id=$2, raw_object_uri=$3, notes=$4 WHERE id=$1`,
-			in.JobID, assetID, in.RawURI, notes)
+		reopened, err := reopenResolved(ctx, tx, assetID, in.JobID, rowByKey)
+		if err != nil {
+			return fmt.Errorf("reopen resolved findings: %w", err)
+		}
+		sum.Reopened = len(reopened)
+		for i, f := range in.Findings {
+			key := p.findings[i].key
+			if !reopened[key] || changed[key] {
+				continue
+			}
+			changed[key] = true
+			risk, reason := normaliser.FindingRisk(f)
+			sum.Changes = append(sum.Changes, FindingChange{ID: p.findings[i].id, Type: f.Type, Collector: f.Collector, Algorithm: f.Algorithm,
+				QuantumRisk: risk, RiskReason: reason, Severity: SeverityForRisk(risk), Reopened: true})
+		}
+		_, err = tx.Exec(ctx, `UPDATE scan_jobs SET status='processed', processed_at=now(), asset_id=$2, raw_object_uri=$3, notes=$4, notes_enc=$5,
+			raw_kek_version=coalesce($6, raw_kek_version) WHERE id=$1`,
+			in.JobID, assetID, in.RawURI, p.notes.Plain(), p.notes.Enc(), in.RawKEKVersion)
 		if err != nil {
 			return err
 		}
@@ -245,7 +416,7 @@ func (s *Store) SaveResult(ctx context.Context, in SaveInput) (SaveSummary, erro
 
 // upsertAssets ensures organisation, owner, host and (optionally) application
 // rows exist and returns the id of the most specific asset.
-func upsertAssets(ctx context.Context, tx pgx.Tx, a job.AssetContext) (string, error) {
+func upsertAssets(ctx context.Context, tx pgx.Tx, a job.AssetContext, p *preparedSave) (string, error) {
 	org := a.Organisation
 	if org == "" {
 		org = "default"
@@ -262,27 +433,155 @@ func upsertAssets(ctx context.Context, tx pgx.Tx, a job.AssetContext) (string, e
 		}
 		ownerID = &id
 	}
-	host := a.Hostname
-	if host == "" {
-		host = "unknown-host"
+	host := assetUpdate{
+		conflict: `owner_id = COALESCE(EXCLUDED.owner_id, assets.owner_id),
+			environment = CASE WHEN EXCLUDED.environment <> '' THEN EXCLUDED.environment ELSE assets.environment END, updated_at = now()`,
+		legacy: `UPDATE assets SET owner_id = COALESCE($2::uuid, owner_id),
+			environment = CASE WHEN $3::text <> '' THEN $3::text ELSE environment END, updated_at = now() WHERE id = $1`,
 	}
-	var hostID string
-	if err := tx.QueryRow(ctx, `INSERT INTO assets (organisation_id, owner_id, kind, name, environment) VALUES ($1,$2,'host',$3,$4)
-		ON CONFLICT (organisation_id, kind, name) DO UPDATE SET owner_id = COALESCE(EXCLUDED.owner_id, assets.owner_id),
-		environment = CASE WHEN EXCLUDED.environment <> '' THEN EXCLUDED.environment ELSE assets.environment END, updated_at = now()
-		RETURNING id`, orgID, ownerID, host, a.Environment).Scan(&hostID); err != nil {
+	hostID, err := upsertAsset(ctx, tx, orgID, ownerID, nil, a.Environment, p.host, host)
+	if err != nil {
 		return "", fmt.Errorf("host asset: %w", err)
 	}
-	if a.Application == "" {
+	if p.app == nil {
 		return hostID, nil
 	}
-	var appID string
-	if err := tx.QueryRow(ctx, `INSERT INTO assets (organisation_id, owner_id, parent_asset_id, kind, name, environment) VALUES ($1,$2,$3,'application',$4,$5)
-		ON CONFLICT (organisation_id, kind, name) DO UPDATE SET owner_id = COALESCE(EXCLUDED.owner_id, assets.owner_id),
-		parent_asset_id = EXCLUDED.parent_asset_id, updated_at = now() RETURNING id`, orgID, ownerID, hostID, a.Application, a.Environment).Scan(&appID); err != nil {
+	app := assetUpdate{
+		conflict: `owner_id = COALESCE(EXCLUDED.owner_id, assets.owner_id), parent_asset_id = EXCLUDED.parent_asset_id, updated_at = now()`,
+		legacy:   `UPDATE assets SET owner_id = COALESCE($2::uuid, owner_id), parent_asset_id = $3::uuid, updated_at = now() WHERE id = $1`,
+	}
+	appID, err := upsertAsset(ctx, tx, orgID, ownerID, &hostID, a.Environment, p.app, app)
+	if err != nil {
 		return "", fmt.Errorf("application asset: %w", err)
 	}
 	return appID, nil
+}
+
+// assetUpdate is how an existing asset row is refreshed: conflict is the
+// ON CONFLICT DO UPDATE SET list; legacy updates a legacy row by id ($1)
+// with owner ($2) and environment (host) or parent (application) ($3).
+type assetUpdate struct{ conflict, legacy string }
+
+// upsertAsset inserts or updates one asset and returns its id. Plaintext rows
+// conflict on (organisation_id, kind, name); encrypted rows on
+// (organisation_id, kind, name_bidx). With encryption enabled, a legacy
+// plaintext row for the same name is reused (it keeps its plaintext until
+// 'qsafe crypto encrypt-existing' converts it) rather than duplicated.
+func upsertAsset(ctx context.Context, tx pgx.Tx, orgID string, ownerID, parentID *string, env string, r *assetRow, u assetUpdate) (string, error) {
+	var id string
+	if r.bidx == nil {
+		err := tx.QueryRow(ctx, `INSERT INTO assets (id, organisation_id, owner_id, parent_asset_id, kind, name, environment) VALUES ($1,$2,$3,$4,$5,$6,$7)
+			ON CONFLICT (organisation_id, kind, name) DO UPDATE SET `+u.conflict+` RETURNING id`,
+			r.id, orgID, ownerID, parentID, r.kind, r.name, env).Scan(&id)
+		return id, err
+	}
+	legacy := `SELECT id FROM assets WHERE organisation_id = $1 AND kind = $2 AND name_enc IS NULL AND name = $3 ORDER BY created_at LIMIT 1`
+	match := r.name
+	if r.kind == "host" {
+		legacy = `SELECT id FROM assets WHERE organisation_id = $1 AND kind = $2 AND name_enc IS NULL
+			AND rtrim(lower(btrim(name)), '.') = $3 ORDER BY created_at LIMIT 1`
+		match = NormaliseHostname(r.name)
+	}
+	err := tx.QueryRow(ctx, legacy, orgID, r.kind, match).Scan(&id)
+	switch {
+	case err == nil:
+		third := any(env)
+		if r.kind != "host" {
+			third = parentID
+		}
+		_, err = tx.Exec(ctx, u.legacy, id, ownerID, third)
+		return id, err
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO assets (id, organisation_id, owner_id, parent_asset_id, kind, name, name_enc, name_bidx, environment)
+		VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8)
+		ON CONFLICT (organisation_id, kind, name_bidx) DO UPDATE SET `+u.conflict+` RETURNING id`,
+		r.id, orgID, ownerID, parentID, r.kind, r.enc.Enc(), *r.bidx, env).Scan(&id)
+	return id, err
+}
+
+// vulnPackageRef returns a vulnerability's package and affected component ref.
+func vulnPackageRef(v normaliser.Vulnerability) (pkg, ref string) {
+	if len(v.Affects) > 0 {
+		ref = v.Affects[0].Ref
+	}
+	for _, p := range v.Properties {
+		if p.Name == "qsafe:package" {
+			pkg = p.Value
+		}
+	}
+	return pkg, ref
+}
+
+// previousKeys returns which of this job's finding keys the asset already
+// had in earlier scans. baseline is true when the asset's latest earlier
+// snapshot has findings without a comparable key (written before 0003, or
+// under the other key scheme): then nothing is reported as new, so an
+// upgrade or an encryption switch does not flood notifications.
+func (s *Store) previousKeys(ctx context.Context, tx pgx.Tx, assetID string, p *preparedSave) (map[string]bool, bool, error) {
+	var baseline bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM findings f
+		WHERE f.snapshot_id = (SELECT id FROM snapshots WHERE asset_id = $1 ORDER BY created_at DESC LIMIT 1)
+		  AND (f.finding_key IS NULL OR left(f.finding_key, length($2)) <> $2))`, assetID, s.keyScheme()).Scan(&baseline); err != nil {
+		return nil, false, err
+	}
+	keys := make([]string, len(p.findings))
+	for i, f := range p.findings {
+		keys[i] = f.key
+	}
+	seen := map[string]bool{}
+	if len(keys) == 0 {
+		return seen, baseline, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT finding_key FROM findings WHERE asset_id = $1 AND finding_key = ANY($2)`, assetID, keys)
+	if err != nil {
+		return nil, false, err
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, err
+	}
+	for _, k := range got {
+		seen[k] = true
+	}
+	return seen, baseline, nil
+}
+
+// reopenResolved sets resolved triage entries whose finding reappeared in
+// this scan back to open (resolved means "gone"; use suppressed to keep a
+// finding that is still present out of the way) and records a 'system'
+// history event. rowByKey maps each finding key of the job to a row id.
+func reopenResolved(ctx context.Context, tx pgx.Tx, assetID, jobID string, rowByKey map[string]string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(rowByKey) == 0 {
+		return out, nil
+	}
+	keys := make([]string, 0, len(rowByKey))
+	for k := range rowByKey {
+		keys = append(keys, k)
+	}
+	rows, err := tx.Query(ctx, `UPDATE finding_triage SET status = 'open', reason = NULL, reason_enc = NULL, updated_at = now(), updated_by = 'system'
+		WHERE asset_id = $1 AND finding_key = ANY($2) AND status = 'resolved' RETURNING id::text, finding_key`, assetID, keys)
+	if err != nil {
+		return nil, err
+	}
+	type hit struct{ id, key string }
+	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (hit, error) {
+		var h hit
+		return h, r.Scan(&h.id, &h.key)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range hits {
+		if _, err := tx.Exec(ctx, `INSERT INTO finding_triage_events (id, triage_id, finding_id, scan_job_id, actor, from_status, to_status)
+			VALUES ($1,$2,$3,$4,'system','resolved','open')`, newUUID(), h.id, rowByKey[h.key], jobID); err != nil {
+			return nil, err
+		}
+		out[h.key] = true
+	}
+	return out, nil
 }
 
 func nilIfEmpty(s string) *string {
@@ -317,8 +616,8 @@ func (s *Store) Counts(ctx context.Context) (map[string]int, error) {
 func (s *Store) HasFindingContaining(ctx context.Context, needle string) (bool, error) {
 	var found bool
 	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM findings WHERE coalesce(evidence,'') || params::text || path LIKE '%' || $1 || '%'
-		UNION ALL SELECT 1 FROM snapshots WHERE cbom::text LIKE '%' || $1 || '%')`, strings.ReplaceAll(needle, "%", "")).Scan(&found)
+		SELECT 1 FROM findings WHERE coalesce(evidence,'') || coalesce(params::text,'') || coalesce(path,'') LIKE '%' || $1 || '%'
+		UNION ALL SELECT 1 FROM snapshots WHERE coalesce(cbom::text,'') LIKE '%' || $1 || '%')`, strings.ReplaceAll(needle, "%", "")).Scan(&found)
 	return found, err
 }
 

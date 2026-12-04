@@ -24,8 +24,10 @@ import (
 
 	"qsafe/agent/authz"
 	"qsafe/blob"
+	"qsafe/crypto/envelope"
 	"qsafe/ingest"
 	"qsafe/job"
+	"qsafe/notify"
 	"qsafe/store"
 )
 
@@ -42,17 +44,19 @@ func runIngest(args []string) error {
 }
 
 func ingestUsage() {
-	fmt.Fprintln(os.Stderr, `  qsafe ingest serve [-addr 127.0.0.1:8080] [-dev-auto-enrol] [-migrate] [-mtls-mode dev-loopback]
+	fmt.Fprintln(os.Stderr, `  qsafe ingest serve [-addr 127.0.0.1:8080] [-dev-auto-enrol] [-migrate] [-mtls-mode dev-loopback|required]
   qsafe ingest register-agent [PUBLIC_KEY] [NAME]     allow an agent to submit jobs (prompts when no key is given;
                                                       also reads piped 'qsafe agent identity' output)
   qsafe ingest list-agents                            show registered agents, their status and last contact
   qsafe ingest revoke-agent AGENT                     stop accepting jobs from AGENT (id or name); history is kept
   qsafe ingest restore-agent AGENT                    accept jobs from a revoked AGENT again
   qsafe ingest delete-agent AGENT                     remove an AGENT that never submitted a job
-  qsafe ingest blob-get -key jobs/<agent>/<job>.json   print a stored raw payload
+  qsafe ingest blob-get -key jobs/<agent>/<job>.json   print a stored raw payload (with encryption on, needs QSAFE_DATABASE_URL)
     environment: QSAFE_DATABASE_URL, QSAFE_S3_ENDPOINT, QSAFE_S3_BUCKET, QSAFE_S3_ACCESS_KEY,
                  QSAFE_S3_SECRET_KEY, QSAFE_S3_REGION, QSAFE_BLOB_DIR,
-                 QSAFE_ADMIN_TOKEN (enables agent management from the dashboard)`)
+                 QSAFE_ADMIN_TOKEN (enables the admin API: agent management, exports, triage),
+                 QSAFE_NOTIFY_* (finding notifications by webhook / e-mail, off by default),
+                 QSAFE_ENCRYPTION_ENABLED + QSAFE_OPENBAO_* (encryption at rest, see 'qsafe crypto')`)
 }
 
 func openStore(ctx context.Context, url string) (*store.Store, error) {
@@ -66,7 +70,11 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", env("QSAFE_INGEST_ADDR", "127.0.0.1:8080"), "listen address (loopback only in dev-loopback mode)")
 	dbURL := fs.String("database-url", os.Getenv("QSAFE_DATABASE_URL"), "Postgres URL")
-	mtls := fs.String("mtls-mode", env("QSAFE_MTLS_MODE", ingest.MTLSDevLoopback), "dev-loopback | required (required is a TODO stub and refuses to start)")
+	mtls := fs.String("mtls-mode", env("QSAFE_MTLS_MODE", ingest.MTLSDevLoopback), "dev-loopback (plain HTTP, loopback only) | required (HTTPS on any address, agents must present their identity certificate)")
+	tlsCert := fs.String("tls-cert", os.Getenv("QSAFE_TLS_CERT"), "required mode: server certificate (PEM); empty = generate one in -tls-dir on first start")
+	tlsKey := fs.String("tls-key", os.Getenv("QSAFE_TLS_KEY"), "required mode: server private key (PEM), with -tls-cert")
+	tlsDir := fs.String("tls-dir", env("QSAFE_TLS_DIR", ingest.DefaultTLSDir()), "required mode: where a generated server certificate is kept")
+	tlsHosts := fs.String("tls-hosts", os.Getenv("QSAFE_TLS_HOSTS"), "required mode: comma-separated DNS names and IPs agents use to reach ingest, put in a generated certificate")
 	autoEnrol := fs.Bool("dev-auto-enrol", false, "DEV ONLY: trust-on-first-use enrolment of loopback agents that send their public key")
 	skew := fs.Duration("max-skew", 5*time.Minute, "accepted clock skew for job timestamps")
 	cors := fs.String("cors-origins", env("QSAFE_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"), "comma-separated origins allowed to call GET endpoints")
@@ -84,6 +92,13 @@ func serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Encryption at rest: with QSAFE_ENCRYPTION_ENABLED=true, refuse to start
+	// unless OpenBao answers and the runtime AppRole can do its job.
+	enc, err := encryptionFromEnv(ctx, os.Getenv)
+	if err != nil {
+		return err
+	}
+	cfg.Encryption = enc != nil
 	st, err := openStore(ctx, *dbURL)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -94,21 +109,87 @@ func serve(args []string) error {
 			return err
 		}
 	}
+	if err := checkEncryptionState(ctx, st, enc); err != nil {
+		return err
+	}
 	bs := blobStore(ctx, log)
+	if enc != nil {
+		st.Enc = enc
+		bs = blob.NewEncrypted(bs, enc)
+		log.Info("encryption at rest enabled", "openbao", os.Getenv("QSAFE_OPENBAO_ADDR"), "kek", enc.KEKName())
+	}
 	if *autoEnrol {
 		log.Warn("DEV AUTO-ENROL ENABLED: unknown loopback agents presenting a public key will be trusted on first use. Never use in production.")
 	}
+	// Notifications (off by default): only the configured endpoints.
+	ncfg, err := notify.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	notifier, err := notify.New(ncfg, log)
+	if err != nil {
+		return err
+	}
 	srv := ingest.New(cfg, st, bs, log)
+	if notifier != nil {
+		srv.Notifier = notifier
+		defer func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			notifier.Close(cctx)
+		}()
+		log.Info("finding notifications enabled", "min_risk", ncfg.MinRisk, "channels", strings.Join(notifier.Channels(), ", "))
+	}
 	hs := &http.Server{Addr: *addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	if cfg.MTLSMode == ingest.MTLSRequired {
+		tlsCfg, pin, created, err := ingest.ServerTLS(ingest.TLSFiles{Cert: *tlsCert, Key: *tlsKey, Dir: *tlsDir, Hosts: strings.Split(*tlsHosts, ",")})
+		if err != nil {
+			return err
+		}
+		hs.TLSConfig = tlsCfg
+		if created {
+			log.Info("generated a server certificate", "dir", *tlsDir, "hosts", *tlsHosts)
+		}
+		// Agents pin this with -ingest-pin (or QSAFE_INGEST_PIN) when the certificate is not from a CA they trust.
+		log.Info("ingest server certificate", "pin", pin)
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)
 	}()
-	log.Info("qsafe ingest listening", "addr", *addr, "mtls_mode", cfg.MTLSMode, "blob", bs.Kind(), "agent_admin", cfg.AdminToken != "")
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	log.Info("qsafe ingest listening", "addr", *addr, "mtls_mode", cfg.MTLSMode, "blob", bs.Kind(), "agent_admin", cfg.AdminToken != "", "encryption", cfg.Encryption)
+	listen := hs.ListenAndServe
+	if hs.TLSConfig != nil {
+		listen = func() error { return hs.ListenAndServeTLS("", "") }
+	}
+	if err := listen(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+// checkEncryptionState keeps the database and the encryption setting in step:
+// the schema must include migration 0002; with encryption on the database is
+// marked as encrypted; with it off, a marked database is refused (its
+// encrypted rows would be unreadable).
+func checkEncryptionState(ctx context.Context, st *store.Store, enc *envelope.Encryptor) error {
+	// The write path uses the 0002 and 0003 columns in both modes: fail at
+	// startup, not on the first job, when the schema is behind.
+	if err := st.RequireSchema(ctx, store.CurrentSchema); err != nil {
+		return err
+	}
+	if enc != nil {
+		return st.MarkEncryptionEnabled(ctx, enc.KEKName())
+	}
+	kek, since, ok, err := st.EncryptionState(ctx)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return fmt.Errorf("this database holds data encrypted with OpenBao KEK %q (since %s): start with %s=true, or roll back with 'qsafe crypto decrypt-all'",
+			kek, since.Format(time.RFC3339), EnvEncryptionEnabled)
 	}
 	return nil
 }
@@ -339,6 +420,7 @@ func agentAction(cmd string) func([]string) error {
 func blobGet(args []string) error {
 	fs := flag.NewFlagSet("blob-get", flag.ExitOnError)
 	key := fs.String("key", "", "object key, e.g. jobs/<agent_id>/<job_id>.json")
+	dbURL := fs.String("database-url", os.Getenv("QSAFE_DATABASE_URL"), "Postgres URL (required with encryption on, to check the recorded KEK version)")
 	fs.Parse(args)
 	if *key == "" {
 		return errors.New("-key is required")
@@ -346,10 +428,34 @@ func blobGet(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	bs := blobStore(ctx, slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	data, err := bs.Get(ctx, *key)
+	enc, err := encryptionFromEnv(ctx, os.Getenv)
+	if err != nil {
+		return err
+	}
+	var data []byte
+	if enc == nil {
+		data, err = bs.Get(ctx, *key)
+	} else {
+		data, err = getRecorded(ctx, blob.NewEncrypted(bs, enc), *dbURL, *key)
+	}
 	if err != nil {
 		return err
 	}
 	_, err = os.Stdout.Write(data)
 	return err
+}
+
+// getRecorded reads an object with encryption on, refusing a non-envelope
+// where scan_jobs records an encrypted payload.
+func getRecorded(ctx context.Context, bs *blob.Encrypted, dbURL, key string) ([]byte, error) {
+	st, err := openStore(ctx, dbURL)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	v, _, err := st.RawKEKVersionByKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return bs.GetRecorded(ctx, key, v)
 }

@@ -5,11 +5,15 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RISKS, SEVERITIES, riskInfo, riskOf, riskRank, severityRank } from '../api/risk'
-import type { Asset, CryptoComponent, Finding, QuantumRisk, Severity } from '../api/types'
+import type { Asset, CryptoComponent, Finding, QuantumRisk, Severity, Triage, TriageStatus } from '../api/types'
+import { AdminAccess } from '../admin/AdminAccess'
+import type { Admin } from '../admin/useAdmin'
 import { Icon } from '../components/Icon'
 import { RiskPill, SeverityPill } from '../components/Pills'
 import { Select } from '../components/Select'
 import { assetName, countBy, formatDate, humanise } from './format'
+import { TRIAGE_STATUSES, statusOf, triageInfo, triageRank } from './triage'
+import { TriagePanel } from './TriagePanel'
 
 export function Split({ items }: { items: { key: string; n: number; label: string; attr: 'risk' | 'severity' }[] }) {
   const shown = items.filter((s) => s.n > 0)
@@ -305,21 +309,42 @@ export function ComponentsSection({ n, components, assets }: { n: string; compon
   )
 }
 
-export function FindingsSection({ n, findings, assets }: { n: string; findings: Finding[]; assets: Asset[] }) {
+export function FindingsSection({ n, findings, assets, admin }: { n: string; findings: Finding[]; assets: Asset[]; admin?: Admin }) {
   const [severity, setSeverity] = useState<Severity | 'all'>('all')
-  const counts = countBy(findings, (f) => f.severity)
+  const [status, setStatus] = useState<TriageStatus | 'all' | 'active'>('all')
+  const [overrides, setOverrides] = useState<Record<string, Triage>>({})
+  const [open, setOpen] = useState<Set<string>>(() => new Set())
+  const merged = useMemo(() => findings.map((f) => (overrides[f.id] ? { ...f, triage: overrides[f.id] } : f)), [findings, overrides])
+  const counts = countBy(merged, (f) => f.severity)
+  const byStatus = countBy(merged, statusOf)
+  const active = merged.filter((f) => ['open', 'acknowledged', 'in_progress'].includes(statusOf(f))).length
   const rows = useMemo(
-    () => findings.filter((f) => severity === 'all' || f.severity === severity).sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
-    [findings, severity],
+    () =>
+      merged
+        .filter((f) => severity === 'all' || f.severity === severity)
+        .filter((f) => status === 'all' || (status === 'active' ? !['resolved', 'suppressed'].includes(statusOf(f)) : statusOf(f) === status))
+        .sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || triageRank(statusOf(a)) - triageRank(statusOf(b))),
+    [merged, severity, status],
   )
 
   return (
     <>
-      <header className="sec">
+      <header className="sec" id="findings">
         <span className="ch-n">{n}</span>
         <h2>Findings</h2>
         <span className="sec-count">{findings.length}</span>
         <div className="sec-actions">
+          <Select
+            className="compact"
+            label="Filter by triage status"
+            value={status}
+            onChange={(v) => setStatus(v as typeof status)}
+            options={[
+              { value: 'all', label: `All statuses · ${merged.length}` },
+              { value: 'active', label: `Needs work · ${active}` },
+              ...TRIAGE_STATUSES.filter((t) => (byStatus.get(t.id) ?? 0) > 0).map((t) => ({ value: t.id, label: `${t.label} · ${byStatus.get(t.id)}` })),
+            ]}
+          />
           <Select
             className="compact"
             label="Filter by severity"
@@ -332,54 +357,101 @@ export function FindingsSection({ n, findings, assets }: { n: string; findings: 
           />
         </div>
       </header>
+      {admin && (
+        <>
+          <AdminAccess token={admin.token} onUnlock={admin.unlock} onLock={admin.lock} id={`admin-token-${n}`} purpose={<>Needed to change triage status and to download exports: the <code>QSAFE_ADMIN_TOKEN</code> ingest was started with.</>} />
+          <div aria-live="polite" className="agent-notice">
+            {admin.notice && admin.notice.where !== 'export' && <p className={`toast ${admin.notice.tone}`}>{admin.notice.text}</p>}
+          </div>
+        </>
+      )}
       {rows.length === 0 ? (
-        <p className="empty">No findings. Scan a host with qsafe agent scan to collect some.</p>
+        <p className="empty">{findings.length === 0 ? 'No findings. Scan a host with qsafe agent scan to collect some.' : 'Nothing matches these filters.'}</p>
       ) : (
-        <div className="rows">
-          {rows.map((f) => (
-            <details key={f.id} className="row">
-              <summary>
-                <SeverityPill severity={f.severity} />
-                <span className="row-text">
-                  <b>{f.title}</b>
-                  <i>{[assetName(assets, f), f.path].filter(Boolean).join(' · ')}</i>
-                </span>
-                <Icon name="down" />
-              </summary>
-              <div className="row-body">
-                <dl className="cells">
-                  <div>
-                    <dt>Asset</dt>
-                    <dd>{assetName(assets, f)}</dd>
-                  </div>
-                  {f.path && (
+        <div className="rows findings-rows">
+          {rows.map((f) => {
+            const t = triageInfo(statusOf(f))
+            return (
+              <details
+                key={f.id}
+                className="row"
+                open={open.has(f.id)}
+                onToggle={(e) => {
+                  const isOpen = (e.currentTarget as HTMLDetailsElement).open
+                  setOpen((prev) => {
+                    if (prev.has(f.id) === isOpen) return prev
+                    const next = new Set(prev)
+                    if (isOpen) next.add(f.id)
+                    else next.delete(f.id)
+                    return next
+                  })
+                }}
+              >
+                <summary>
+                  <SeverityPill severity={f.severity} />
+                  <span className="row-text">
+                    <b>{f.title}</b>
+                    <i>{[assetName(assets, f), f.path, f.triage?.assignee && `assigned to ${f.triage.assignee}`].filter(Boolean).join(' · ')}</i>
+                  </span>
+                  <span className={`pill triage-pill ${t.tone}`.trim()} data-status={t.id}>
+                    {t.label.toLowerCase()}
+                  </span>
+                  <Icon name="down" />
+                </summary>
+                <div className="row-body">
+                  <dl className="cells">
                     <div>
-                      <dt>Path</dt>
-                      <dd>{f.path}</dd>
+                      <dt>Asset</dt>
+                      <dd>{assetName(assets, f)}</dd>
                     </div>
-                  )}
-                  {f.collector && (
+                    {f.path && (
+                      <div>
+                        <dt>Path</dt>
+                        <dd>{f.path}</dd>
+                      </div>
+                    )}
+                    {f.collector && (
+                      <div>
+                        <dt>Collector</dt>
+                        <dd>{f.collector}</dd>
+                      </div>
+                    )}
+                    {f.quantumRisk && (
+                      <div>
+                        <dt>Quantum risk</dt>
+                        <dd>{riskInfo(f.quantumRisk).label}</dd>
+                      </div>
+                    )}
                     <div>
-                      <dt>Collector</dt>
-                      <dd>{f.collector}</dd>
+                      <dt>Status</dt>
+                      <dd>
+                        {t.label}
+                        {f.triage?.updatedAt ? ` · ${formatDate(f.triage.updatedAt)}` : ''}
+                      </dd>
                     </div>
+                    {f.triage?.assignee && (
+                      <div>
+                        <dt>Assignee</dt>
+                        <dd>{f.triage.assignee}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {f.triage?.reason && (
+                    <p className="triage-reason">
+                      <strong>Triage note:</strong> {f.triage.reason}
+                    </p>
                   )}
-                  {f.quantumRisk && (
-                    <div>
-                      <dt>Quantum risk</dt>
-                      <dd>{riskInfo(f.quantumRisk).label}</dd>
-                    </div>
+                  {f.riskReason && <p>{f.riskReason}</p>}
+                  {f.recommendation && (
+                    <p className="lead">
+                      <strong>Next step:</strong> {f.recommendation}
+                    </p>
                   )}
-                </dl>
-                {f.riskReason && <p>{f.riskReason}</p>}
-                {f.recommendation && (
-                  <p className="lead">
-                    <strong>Next step:</strong> {f.recommendation}
-                  </p>
-                )}
-              </div>
-            </details>
-          ))}
+                  {admin && open.has(f.id) && <TriagePanel finding={f} admin={admin} onSaved={(tr) => setOverrides((o) => ({ ...o, [f.id]: tr }))} />}
+                </div>
+              </details>
+            )
+          })}
         </div>
       )}
     </>

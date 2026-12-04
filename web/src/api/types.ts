@@ -65,15 +65,65 @@ export interface Finding {
   severity: Severity
   title: string
   assetId: string
+  assetName?: string
   componentId?: string
   recommendation?: string
   type?: string
   collector?: string
   path?: string
   algorithm?: string
+  evidence?: string
   quantumRisk?: QuantumRisk
   riskReason?: string
   createdAt?: string
+  /** Triage state; missing from older ingest versions (treat as open). */
+  triage?: Triage
+}
+
+/** Post-scan triage status (store/triage.go). */
+export type TriageStatus = 'open' | 'acknowledged' | 'in_progress' | 'resolved' | 'suppressed'
+
+export interface Triage {
+  status: TriageStatus
+  reason?: string
+  assignee?: string
+  createdAt?: string
+  updatedAt?: string
+  /** Authenticated principal: admin-token, cli or system. */
+  updatedBy?: string
+}
+
+/** One audit entry of GET /v1/findings/{id}/history, newest first. */
+export interface TriageEvent {
+  id: string
+  at: string
+  /** Authenticated principal: admin-token, cli or system. */
+  actor: string
+  /** Self-asserted name (X-QSafe-Actor); not authenticated. */
+  claimedActor?: string
+  fromStatus: TriageStatus
+  toStatus: TriageStatus
+  reason?: string
+  fromAssignee?: string
+  toAssignee?: string
+  findingId?: string
+  scanJobId?: string
+}
+
+/** Body of PATCH /v1/findings/{id}/triage. Omit assignee to keep it; '' clears it. */
+export interface TriageChange {
+  status: TriageStatus
+  reason: string
+  assignee?: string
+}
+
+export type ExportKind = 'findings' | 'inventory'
+export type ExportFormat = 'csv' | 'json'
+
+/** A file fetched from ingest, ready to save. */
+export interface Download {
+  blob: Blob
+  filename: string
 }
 
 export interface Inventory {

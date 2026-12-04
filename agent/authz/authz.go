@@ -8,7 +8,8 @@
 //
 //   - testssl.sh connects to remote TLS endpoints;
 //   - Zeek log import ingests traffic metadata about other machines on a
-//     monitored network.
+//     monitored network;
+//   - the PostgreSQL collector logs in to a database server, local or remote.
 //
 // Both are OFF by default. Turning one on requires an explicit enable flag, an
 // explicit target list (or, for Zeek, a declared monitoring scope), and a
@@ -27,17 +28,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Scanner names recorded in the audit log.
 const (
-	ScannerTestSSL = "testssl"
-	ScannerZeek    = "zeek"
+	ScannerTestSSL    = "testssl"
+	ScannerZeek       = "zeek"
+	ScannerDBPostgres = "db-postgres"
 )
 
 // How a run was authorised.
@@ -58,17 +62,23 @@ type Flags struct {
 	EnableZeek bool
 	ZeekLogDir string   // -zeek-log-dir
 	ZeekScope  []string // -zeek-scope (repeatable): networks the sensor monitors
+
+	EnableDBPostgres  bool
+	DBPostgresTargets []string // -db-postgres-target (repeatable): host:port
 }
 
 // Plan is a validated set of network scans that still needs confirmation.
 type Plan struct {
-	TestSSLTargets []string
-	ZeekLogDir     string
-	ZeekScope      []string
+	TestSSLTargets    []string
+	ZeekLogDir        string
+	ZeekScope         []string
+	DBPostgresTargets []string
 }
 
 // Empty reports whether the plan contains no network scanning at all.
-func (p Plan) Empty() bool { return len(p.TestSSLTargets) == 0 && p.ZeekLogDir == "" }
+func (p Plan) Empty() bool {
+	return len(p.TestSSLTargets) == 0 && p.ZeekLogDir == "" && len(p.DBPostgresTargets) == 0
+}
 
 // BuildPlan validates the flags. Network scanners are disabled unless their
 // enable flag is set; passing targets for a disabled scanner is an error, and
@@ -124,7 +134,33 @@ func BuildPlan(f Flags) (Plan, error) {
 		}
 		p.ZeekLogDir, p.ZeekScope = dir, scope
 	}
+
+	switch {
+	case !f.EnableDBPostgres && len(f.DBPostgresTargets) > 0:
+		return Plan{}, errors.New("-db-postgres-target was given but database scanning is disabled (network scanning is off by default); add -enable-db-postgres to turn it on")
+	case f.EnableDBPostgres && len(f.DBPostgresTargets) == 0:
+		return Plan{}, errors.New("-enable-db-postgres needs an explicit target list: -db-postgres-target host:port (repeatable)")
+	}
+	for _, t := range f.DBPostgresTargets {
+		if err := checkHostPort(t); err != nil {
+			return Plan{}, err
+		}
+		p.DBPostgresTargets = appendUnique(p.DBPostgresTargets, t)
+	}
 	return p, nil
+}
+
+// checkHostPort accepts host:port only (a database target is never a URL or a connection string, so it can
+// never carry a password).
+func checkHostPort(t string) error {
+	host, port, err := net.SplitHostPort(t)
+	if err != nil || host == "" || strings.HasPrefix(t, "-") || strings.ContainsAny(t, " \t\r\n@/?=") {
+		return fmt.Errorf("invalid database target %q: expected host:port", t)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("invalid database target %q: port must be 1-65535", t)
+	}
+	return nil
 }
 
 // ReadTargetsFile reads one target per line; blank lines and lines starting
@@ -171,10 +207,19 @@ func appendUnique(s []string, v string) []string {
 // Grant is the confirmed, audited permission to run specific network scans.
 // The zero value permits nothing.
 type Grant struct {
-	testssl   []string
-	zeekDir   string
-	zeekScope []string
-	method    string
+	testssl    []string
+	zeekDir    string
+	zeekScope  []string
+	dbPostgres []string
+	method     string
+}
+
+// DBPostgresTargets returns the PostgreSQL servers the database collector may log in to.
+func (g *Grant) DBPostgresTargets() []string {
+	if g == nil {
+		return nil
+	}
+	return append([]string{}, g.dbPostgres...)
 }
 
 // TestSSLTargets returns the targets testssl.sh may scan.
@@ -290,13 +335,18 @@ func (g Gate) Authorise(p Plan) (*Grant, error) {
 		r.Scanner, r.Targets, r.ZeekLogDir = ScannerZeek, p.ZeekScope, p.ZeekLogDir
 		recs = append(recs, r)
 	}
+	if len(p.DBPostgresTargets) > 0 {
+		r := base
+		r.Scanner, r.Targets = ScannerDBPostgres, p.DBPostgresTargets
+		recs = append(recs, r)
+	}
 	if err := AppendAudit(path, recs...); err != nil {
 		return nil, fmt.Errorf("refusing to scan: could not write audit log %s: %w", path, err)
 	}
 	fmt.Fprintf(out, "network scan authorised (%s); recorded in %s\n", method, path)
 	return &Grant{
 		testssl: append([]string{}, p.TestSSLTargets...), zeekDir: p.ZeekLogDir,
-		zeekScope: append([]string{}, p.ZeekScope...), method: method,
+		zeekScope: append([]string{}, p.ZeekScope...), dbPostgres: append([]string{}, p.DBPostgresTargets...), method: method,
 	}, nil
 }
 
@@ -312,6 +362,12 @@ func confirm(in io.Reader, out io.Writer, p Plan) error {
 		fmt.Fprintf(out, "Zeek logs will be imported from %s, covering the declared networks:\n", p.ZeekLogDir)
 		for _, s := range p.ZeekScope {
 			fmt.Fprintf(out, "  - %s\n", s)
+		}
+	}
+	if len(p.DBPostgresTargets) > 0 {
+		fmt.Fprintln(out, "The database collector will log in to these PostgreSQL servers and read their TLS and password settings:")
+		for _, t := range p.DBPostgresTargets {
+			fmt.Fprintf(out, "  - %s\n", t)
 		}
 	}
 	fmt.Fprintf(out, "Type %q to confirm you are authorised: ", ConfirmWord)

@@ -6,6 +6,8 @@
 //	qsafe agent   identity | scan | submit
 //	qsafe ingest  serve | register-agent | blob-get
 //	qsafe migrate up | down | status
+//	qsafe crypto  check | status | encrypt-existing | decrypt-all | rotate-kek | rewrap | set-min-version
+//	qsafe report  export | cbom | triage | history | notify-test
 package main
 
 import (
@@ -26,6 +28,8 @@ var toolset = map[string]tool{
 	"agent":   {runAgent, agentUsage},
 	"ingest":  {runIngest, ingestUsage},
 	"migrate": {runMigrate, migrateUsage},
+	"crypto":  {runCrypto, cryptoUsage},
+	"report":  {runReport, reportUsage},
 }
 
 func main() {
@@ -56,7 +60,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: qsafe <tool> <command> [flags]\n\ntools:")
-	for _, n := range []string{"agent", "ingest", "migrate"} {
+	for _, n := range []string{"agent", "ingest", "migrate", "crypto", "report"} {
 		toolset[n].usage()
 	}
 	fmt.Fprintln(os.Stderr, "\nqsafe version   print the build version")

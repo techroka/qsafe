@@ -359,7 +359,12 @@ body {
   .crumbs,
   .head-actions .button,
   .sec-actions,
-  .table-note {
+  .table-note,
+  .admin-access,
+  .agent-notice,
+  .triage,
+  .exports,
+  #reports {
     display: none;
   }
 
@@ -478,6 +483,143 @@ body {
 .rows .row-text b {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Triage (findings rows) */
+
+.findings-rows,
+.exports {
+  margin-top: 1rem;
+}
+
+.rows summary > .triage-pill {
+  min-width: 5.5rem;
+  font-size: var(--step--2);
+}
+
+.triage-reason {
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--line-strong);
+}
+
+.triage {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1rem 1.5rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--line);
+}
+
+.triage-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.triage-form legend {
+  margin-bottom: 0.6rem;
+}
+
+.triage-form fieldset:disabled .field {
+  opacity: 0.6;
+}
+
+.triage-form .field {
+  margin-bottom: 0.6rem;
+}
+
+.triage-form .pick {
+  width: 100%;
+}
+
+.triage-form textarea {
+  resize: vertical;
+}
+
+.triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+}
+
+.triage-actions .note,
+.triage-problem {
+  font-size: var(--step--1);
+}
+
+.triage-problem {
+  color: var(--bad);
+}
+
+.triage-history .kicker {
+  margin-bottom: 0.6rem;
+}
+
+.history {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--step--1);
+}
+
+.history li {
+  display: grid;
+  gap: 0.1rem;
+  padding-left: 0.7rem;
+  border-left: 2px solid var(--line);
+}
+
+.history li:first-child {
+  border-left-color: var(--accent);
+}
+
+.history .sub {
+  display: block;
+  color: var(--muted);
+  font-size: var(--step--2);
+}
+
+@media (max-width: 760px) {
+  .triage,
+  .triage-form .fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Reports */
+
+.exports {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem 1.5rem;
+}
+
+.export-group {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+}
+
+.export-group .note,
+.export-foot {
+  font-size: var(--step--1);
+}
+
+.export-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
+}
+
+.export-foot {
+  grid-column: 1 / -1;
+  color: var(--muted);
 }
 
 /* Onboarding */

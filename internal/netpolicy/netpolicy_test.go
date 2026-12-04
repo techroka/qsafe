@@ -19,8 +19,14 @@ import (
 // allowed lists the only non-test files that may open outbound connections,
 // and why. Adding a file here needs review: QSafe must not phone home.
 var allowed = map[string]string{
-	"agent/agent.go": "Submit: POSTs the signed job to the operator-configured ingest URL",
-	"blob/blob.go":   "S3 client for the operator-configured object store (ingest side)",
+	"agent/agent.go":           "Submit: POSTs the signed job to the operator-configured ingest URL",
+	"blob/blob.go":             "S3 client for the operator-configured object store (ingest side)",
+	"store/store.go":           "Postgres pool for the operator-configured QSAFE_DATABASE_URL (ingest side)",
+	"cmd/qsafe/migrate.go":     "Postgres pool for the operator-configured QSAFE_DATABASE_URL (migrations)",
+	"agent/dbscan/postgres.go": "PostgreSQL collector: logs in only to servers the network-scanning gate granted (agent/authz)",
+	"crypto/openbao/client.go": "OpenBao Transit client for the operator-configured QSAFE_OPENBAO_ADDR (encryption at rest)",
+	"notify/webhook.go":        "finding notifications: POST to the operator-configured QSAFE_NOTIFY_WEBHOOK_URLS only (off by default)",
+	"notify/smtp.go":           "finding notifications: e-mail via the operator-configured QSAFE_NOTIFY_SMTP_ADDR only (off by default)",
 }
 
 // outbound lists, per import path, the identifiers that create outbound
@@ -35,10 +41,14 @@ var outbound = map[string]map[string]bool{
 		"Dial": true, "DialTimeout": true, "DialTCP": true, "DialUDP": true, "DialIP": true,
 		"DialUnix": true, "Dialer": true,
 	},
-	"crypto/tls":      {"Dial": true, "DialWithDialer": true, "Dialer": true},
-	"net/smtp":        {},
-	"net/rpc":         {},
-	"net/rpc/jsonrpc": {},
+	"crypto/tls": {"Dial": true, "DialWithDialer": true, "Dialer": true},
+	// Database drivers open connections too.
+	"github.com/jackc/pgx/v5":         {"Connect": true, "ConnectConfig": true},
+	"github.com/jackc/pgx/v5/pgxpool": {"New": true, "NewWithConfig": true},
+	"github.com/jackc/pgx/v5/pgconn":  {"Connect": true, "ConnectConfig": true},
+	"net/smtp":                        {},
+	"net/rpc":                         {},
+	"net/rpc/jsonrpc":                 {},
 }
 
 // violations returns "file:line: pkg.Ident" for each outbound use in f.
@@ -53,6 +63,9 @@ func violations(fset *token.FileSet, f *ast.File) []string {
 		}
 		pos := fset.Position(imp.Pos())
 		name := filepath.Base(path)
+		if v := name; len(v) > 1 && v[0] == 'v' && strings.Trim(v[1:], "0123456789") == "" {
+			name = filepath.Base(filepath.Dir(path)) // a major-version suffix: github.com/jackc/pgx/v5 is package pgx
+		}
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}

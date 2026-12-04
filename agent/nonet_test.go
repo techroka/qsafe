@@ -117,7 +117,7 @@ func TestLocalScanMakesNoNetworkCalls(t *testing.T) {
 
 	// The guard really is in the path: an explicit submit is caught.
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	if _, _, err := Submit(context.Background(), "http://ingest.example.test", priv, []byte("{}"), false); err == nil {
+	if _, _, err := Submit(context.Background(), "https://ingest.example.test", priv, []byte("{}"), false, TLSOptions{}); err == nil {
 		t.Fatal("submit succeeded through the guard")
 	}
 	if a := g.take(); len(a) == 0 {
