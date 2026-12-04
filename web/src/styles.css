@@ -96,14 +96,6 @@ body {
   margin-top: 1.25rem;
 }
 
-.add-filter {
-  width: auto;
-  min-height: 1.85rem;
-  padding-block: 0.15rem;
-  font-size: var(--step--2);
-  field-sizing: content;
-}
-
 .filters .mono {
   margin-left: auto;
 }
@@ -251,6 +243,26 @@ body {
   background: var(--warn-soft);
 }
 
+/* Compact dropdown for filter rows and section headers; the dropdown itself is the shared .pick */
+.pick.compact {
+  flex: none;
+}
+
+.pick.compact .pick-btn {
+  min-height: 1.85rem;
+  padding-block: 0.15rem;
+  font-size: var(--step--2);
+}
+
+.pick-list .pick-group {
+  padding: 0.5rem 0.65rem 0.2rem;
+  cursor: default;
+}
+
+.pick-list .pick-group:hover {
+  background: none;
+}
+
 /* Sections and tables */
 
 .sec .search {
@@ -260,14 +272,6 @@ body {
 .sec .search input {
   min-height: 1.85rem;
   font-size: var(--step--2);
-}
-
-.sec-actions select {
-  width: auto;
-  min-height: 1.85rem;
-  padding-block: 0.15rem;
-  font-size: var(--step--2);
-  field-sizing: content;
 }
 
 .table td {
@@ -308,6 +312,81 @@ body {
   margin-top: 0.5rem;
 }
 
+/* Asset report */
+
+.crumbs {
+  margin-bottom: 1rem;
+}
+
+.arrow-link.back svg {
+  transition: transform 0.15s;
+}
+
+.arrow-link.back:hover svg {
+  transform: translateX(-2px);
+}
+
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.facts {
+  margin-top: 1.5rem;
+}
+
+.row-link {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.row-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+}
+
+.report-foot {
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+@media print {
+  .app-bar,
+  .app-foot,
+  .crumbs,
+  .head-actions .button,
+  .sec-actions,
+  .table-note {
+    display: none;
+  }
+
+  .page {
+    max-width: none;
+    padding: 0;
+  }
+
+  .panel,
+  .table-wrap,
+  .rows,
+  .rows .row {
+    break-inside: avoid;
+  }
+
+  .rows summary > .ic {
+    display: none;
+  }
+
+  /* Risk colour is information here, so keep backgrounds in the printout. */
+  .asset-report,
+  .asset-report * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
 /* Agents page */
 
 .agents .name-cell .led.good {
@@ -331,22 +410,30 @@ body {
   margin-top: 1.5rem;
 }
 
-.admin-access p {
+.admin-access > p {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.admin-access .field {
-  flex: 1;
-  max-width: 34rem;
-  margin-bottom: 0;
+.admin-copy {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 46ch;
 }
 
-.admin-access .field > label {
-  display: block;
-  margin-bottom: 0.3rem;
-  font-weight: 500;
+.admin-copy .note {
+  font-size: var(--step--1);
+}
+
+.admin-input {
+  flex: 0 1 26rem;
+}
+
+.admin-access .button {
+  justify-content: center;
+  min-height: var(--control);
+  padding-block: 0;
 }
 
 .register-agent fieldset {
@@ -405,12 +492,16 @@ body {
 }
 
 .wizard .route {
-  grid-template-columns: repeat(9, minmax(7.5rem, 1fr));
-  overflow-x: auto;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 1rem 0.75rem;
   padding: 1.25rem 1.25rem 1.1rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
+}
+
+.wizard .route h3 {
+  font-size: 0.8125rem;
 }
 
 .wizard .route li[data-skipped="true"] h3 {
@@ -420,7 +511,12 @@ body {
 
 .step-card {
   padding: clamp(1.25rem, 3vw, 2rem);
-  max-width: 48rem;
+}
+
+.step-card > .lead,
+.step-card .form,
+.step-card > .warn {
+  max-width: 44rem;
 }
 
 .step-card h2 {
@@ -469,6 +565,10 @@ body {
 
 .form [aria-invalid="true"] {
   border-color: var(--bad);
+}
+
+.form .field > .pick {
+  max-width: 100%;
 }
 
 .step-card .warn {
@@ -553,6 +653,11 @@ body {
 }
 
 @media (max-width: 62rem) {
+  .wizard .route {
+    grid-template-columns: repeat(9, minmax(7.5rem, 1fr));
+    overflow-x: auto;
+  }
+
   .metrics {
     grid-template-columns: 1fr 1fr;
   }

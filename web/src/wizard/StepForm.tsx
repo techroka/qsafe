@@ -3,6 +3,7 @@
 
 import type { AnswerValue, FieldDef, ValidationError, WizardState, StepDef } from './model'
 import { getAnswers } from './model'
+import { Select } from '../components/Select'
 
 interface FieldInputProps {
   stepId: string
@@ -70,14 +71,15 @@ function FieldInput({ stepId, field, value, error, onChange }: FieldInputProps) 
       return (
         <label className="field">
           {caption}
-          <select {...common} value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)}>
-            <option value="">Select…</option>
-            {field.options?.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+          <Select
+            id={id}
+            label={field.label}
+            invalid={Boolean(error)}
+            describedBy={describedBy}
+            value={typeof value === 'string' ? value : ''}
+            options={field.options ?? []}
+            onChange={(v) => onChange(v)}
+          />
           {hints}
         </label>
       )
