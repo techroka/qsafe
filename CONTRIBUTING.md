@@ -124,5 +124,8 @@ assess. See [AUP.md](AUP.md).
 
 * Keep changes focused, explain *why* in the description, and add tests.
 * Record notable design decisions in [docs/REVISIONS.md](docs/REVISIONS.md).
+* Add user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md). A
+  release tag fails unless its version has a section there; that section becomes
+  the GitHub release notes.
 * Do not use any agency's or regulator's name to describe QSafe or its output as official,
   approved, certified or endorsed. QSafe is unofficial; see the README notices.

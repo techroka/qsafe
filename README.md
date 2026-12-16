@@ -47,7 +47,7 @@ Techroka, licensed under the [Apache License 2.0](LICENSE).
   comparison or compatibility only. No affiliation is implied; trademarks
   belong to their owners.
 
-Project documents: [CONTRIBUTING.md](CONTRIBUTING.md) ·
+Project documents: [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
 [SECURITY.md](SECURITY.md) · [AUP.md](AUP.md) (acceptable use) ·
 [TRADEMARKS.md](TRADEMARKS.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 

@@ -24,6 +24,8 @@ jobs:
         with:
           go-version: "1.25"
           cache-dependency-path: go.sum
+      - name: Release notes from CHANGELOG.md
+        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - name: go test
         run: go test ./...
       - name: make dist
@@ -34,4 +36,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --notes-file "$RUNNER_TEMP/notes.md"
