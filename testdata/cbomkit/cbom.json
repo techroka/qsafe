@@ -1,0 +1,93 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:9f1e2d3c-4b5a-4968-8776-655443322110",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-30T10:05:00Z",
+    "tools": {"components": [{"type": "application", "name": "cbomkit-theia", "version": "1.1.0"}]}
+  },
+  "components": [
+    {
+      "bom-ref": "cert-app-example-test",
+      "type": "cryptographic-asset",
+      "name": "CN=app.example.test",
+      "evidence": {"occurrences": [{"location": "/etc/ssl/certs/app.example.test.crt"}]},
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=app.example.test",
+          "issuerName": "CN=Example Test CA",
+          "notValidBefore": "2026-01-01T00:00:00Z",
+          "notValidAfter": "2027-01-01T00:00:00Z",
+          "signatureAlgorithmRef": "algo-sha256-rsa",
+          "subjectPublicKeyRef": "key-rsa-2048",
+          "certificateFormat": "X.509",
+          "certificateExtension": "crt"
+        }
+      }
+    },
+    {
+      "bom-ref": "algo-sha256-rsa",
+      "type": "cryptographic-asset",
+      "name": "SHA256withRSA",
+      "evidence": {"occurrences": [{"location": "/etc/ssl/certs/app.example.test.crt"}]},
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {"primitive": "signature", "parameterSetIdentifier": "2048", "cryptoFunctions": ["sign", "verify"]},
+        "oid": "1.2.840.113549.1.1.11"
+      }
+    },
+    {
+      "bom-ref": "key-rsa-2048",
+      "type": "cryptographic-asset",
+      "name": "RSA-2048",
+      "evidence": {"occurrences": [{"location": "/etc/ssl/certs/app.example.test.crt"}]},
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {"type": "public-key", "size": 2048, "algorithmRef": "algo-rsa-2048"}
+      }
+    },
+    {
+      "bom-ref": "algo-rsa-2048",
+      "type": "cryptographic-asset",
+      "name": "RSA-2048",
+      "evidence": {"occurrences": [{"location": "/etc/ssl/certs/app.example.test.crt"}]},
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {"primitive": "pke", "parameterSetIdentifier": "2048"},
+        "oid": "1.2.840.113549.1.1.1"
+      }
+    },
+    {
+      "bom-ref": "algo-aes-256-gcm",
+      "type": "cryptographic-asset",
+      "name": "AES-256-GCM",
+      "evidence": {"occurrences": [{"location": "/etc/nginx/nginx.conf", "line": 31}]},
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {"primitive": "ae", "parameterSetIdentifier": "256", "mode": "gcm"}
+      }
+    },
+    {
+      "bom-ref": "algo-mlkem768",
+      "type": "cryptographic-asset",
+      "name": "ML-KEM-768",
+      "evidence": {"occurrences": [{"location": "/opt/app/conf/pq.yaml"}]},
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {"primitive": "kem", "parameterSetIdentifier": "768"}
+      }
+    },
+    {
+      "bom-ref": "priv-key-should-not-leak",
+      "type": "cryptographic-asset",
+      "name": "RSA-2048",
+      "evidence": {"occurrences": [{"location": "/etc/ssl/private/app.key"}]},
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {"type": "private-key", "size": 2048, "algorithmRef": "algo-rsa-2048"}
+      }
+    }
+  ]
+}

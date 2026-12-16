@@ -1,0 +1,13 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	ssl
+#open	2026-11-30-10-00-00
+#fields	ts	uid	id.orig_h	id.orig_p	id.resp_h	id.resp_p	version	cipher	curve	server_name	resumed	last_alert	next_protocol	established	ssl_history	cert_chain_fps	client_cert_chain_fps	sni_matches_cert
+#types	time	string	addr	port	addr	port	string	string	string	string	bool	string	string	bool	string	vector[string]	vector[string]	bool
+1764496800.123456	CHhAvVGS1DHFjwGM9	10.20.0.5	51514	192.0.2.10	443	TLSv13	TLS_AES_256_GCM_SHA384	x25519	app.example.test	F	-	h2	T	CsiI	b7c1d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0	(empty)	T
+1764496801.223344	C4J4Th3PJpwUYZZ6gc	10.20.0.6	49822	192.0.2.20	443	TLSv12	TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256	secp256r1	legacy.example.test	F	-	http/1.1	T	CsxknGIi	c8d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d5e6f7a8b9c0d1	(empty)	T
+1764496802.334455	CtPZjS20MLrsMUOJi2	10.20.0.7	50001	192.0.2.30	8443	TLSv13	TLS_AES_128_GCM_SHA256	X25519MLKEM768	pq.example.test	F	-	h2	T	CsiI	-	(empty)	T
+1764496803.445566	CUM0KZ3MLUfNB0cl11	10.20.0.8	50002	192.0.2.40	443	TLSv10	TLS_RSA_WITH_3DES_EDE_CBC_SHA	-	old.example.test	F	-	-	T	CsxknGIi	-	(empty)	F
+#close	2026-11-30-11-00-00

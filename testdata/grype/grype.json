@@ -1,0 +1,64 @@
+{
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "GHSA-3ww4-gg4f-jr7f",
+        "dataSource": "https://github.com/advisories/GHSA-3ww4-gg4f-jr7f",
+        "namespace": "github:language:python",
+        "severity": "High",
+        "urls": ["https://github.com/advisories/GHSA-3ww4-gg4f-jr7f"],
+        "description": "Python Cryptography package vulnerable to Bleichenbacher timing oracle attack",
+        "fix": {"versions": ["42.0.0"], "state": "fixed"}
+      },
+      "relatedVulnerabilities": [{"id": "CVE-2023-50782", "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2023-50782", "namespace": "nvd:cpe", "severity": "High"}],
+      "matchDetails": [{"type": "exact-direct-match", "matcher": "python-matcher"}],
+      "artifact": {
+        "id": "1a2b3c4d5e6f7081",
+        "name": "cryptography",
+        "version": "41.0.0",
+        "type": "python",
+        "locations": [{"path": "/app/requirements.txt"}],
+        "language": "python",
+        "purl": "pkg:pypi/cryptography@41.0.0"
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "GHSA-6vqw-3v5j-54x4",
+        "dataSource": "https://github.com/advisories/GHSA-6vqw-3v5j-54x4",
+        "namespace": "github:language:python",
+        "severity": "Medium",
+        "urls": ["https://github.com/advisories/GHSA-6vqw-3v5j-54x4"],
+        "description": "cryptography NULL pointer dereference with pkcs12.serialize_key_and_certificates",
+        "fix": {"versions": ["42.0.4"], "state": "fixed"}
+      },
+      "relatedVulnerabilities": [{"id": "CVE-2024-26130", "namespace": "nvd:cpe", "severity": "High"}],
+      "artifact": {
+        "id": "1a2b3c4d5e6f7081",
+        "name": "cryptography",
+        "version": "41.0.0",
+        "type": "python",
+        "locations": [{"path": "/app/requirements.txt"}],
+        "purl": "pkg:pypi/cryptography@41.0.0"
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "QSAFE-TEST-0001",
+        "dataSource": "fixture",
+        "namespace": "github:language:python",
+        "severity": "Low",
+        "fix": {"versions": [], "state": "not-fixed"}
+      },
+      "artifact": {
+        "id": "9f8e7d6c5b4a3921",
+        "name": "examplelib",
+        "version": "0.1.0",
+        "type": "python",
+        "purl": "pkg:pypi/examplelib@0.1.0"
+      }
+    }
+  ],
+  "source": {"type": "sbom", "target": "sbom.json"},
+  "descriptor": {"name": "grype", "version": "0.104.0", "timestamp": "2026-11-30T10:10:00Z"}
+}
