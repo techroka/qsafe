@@ -49,11 +49,26 @@ type Algo struct {
 	Curve     string
 }
 
+// Containers of a public key (Context.KeyFormat), as the CBOM names its key material format.
+const (
+	FormatX509    = "X.509"
+	FormatOpenPGP = "OpenPGP"
+	FormatOpenSSH = "OpenSSH"
+	FormatPEM     = "PEM"
+)
+
 // Context is the protocol an algorithm was found in ("" when none).
 type Context struct {
-	Protocol string // TLS, SSH, IKEv2, ...
-	Version  string
-	Role     Role
+	Protocol  string // TLS, SSH, IKEv2, ...
+	Version   string
+	Role      Role
+	KeyFormat string // container of the key or certificate, e.g. FormatOpenPGP
+}
+
+var keyFormatNotes = map[string]string{
+	FormatOpenPGP: "OpenPGP public key (package signing)",
+	FormatOpenSSH: "SSH public key",
+	FormatPEM:     "PEM public key",
 }
 
 // Mapped is one algorithm placed on Ruj_CryptoMap.
@@ -98,6 +113,9 @@ func MapAlgorithm(a Algo, ctx Context) Mapped {
 	n := a.Name
 	u := strings.ToUpper(n)
 	m := map1(a, ctx, n, u)
+	if f := keyFormatNotes[ctx.KeyFormat]; f != "" && ctx.Role == RolePublicKey {
+		m.Note = strings.TrimSuffix(f+"; "+m.Note, "; ")
+	}
 	if m.Purpose == "" {
 		m.Purpose = purpose(m.Primitive, ctx.Role)
 	}
@@ -109,15 +127,15 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	switch {
 	// Post-quantum and hybrid key establishment
 	case strings.Contains(u, "KYBER"):
-		return Mapped{PrimAsymmetric, "Kyber", kemSize(u, a.ParamSet), PurposeKeyExchange, false, "hibrid " + n + ": draf Kyber pra-ML-KEM bersama ECDH klasik"}
+		return Mapped{PrimAsymmetric, "Kyber", kemSize(u, a.ParamSet), PurposeKeyExchange, false, "hibrid " + n + ": Kyber versi draf (sebelum piawaian ML-KEM) digabungkan dengan ECDH klasik"}
 	case strings.Contains(u, "MLKEM"):
 		size := kemSize(u, a.ParamSet)
-		return Mapped{PrimAsymmetric, "ML-KEM", size, PurposeKeyExchange, mlkemSizes[size], "hibrid " + n + ": ML-KEM bersama ECDH klasik"}
+		return Mapped{PrimAsymmetric, "ML-KEM", size, PurposeKeyExchange, mlkemSizes[size], "hibrid " + n + ": ML-KEM digabungkan dengan ECDH klasik"}
 	case strings.HasPrefix(u, "ML-KEM-"):
 		size := strings.TrimPrefix(n, "ML-KEM-")
 		return Mapped{PrimAsymmetric, "ML-KEM", size, PurposeKeyExchange, mlkemSizes[size], ""}
 	case strings.Contains(u, "SNTRUP761"):
-		return Mapped{PrimAsymmetric, n, "", PurposeKeyExchange, false, "hibrid NTRU Prime + X25519"}
+		return Mapped{PrimAsymmetric, n, "", PurposeKeyExchange, false, "hibrid NTRU Prime digabungkan dengan X25519"}
 	case strings.Contains(u, "FRODOKEM-"):
 		alg := "FrodoKEM"
 		if strings.Contains(u, "EFRODOKEM-") {
@@ -129,7 +147,7 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case strings.Contains(u, "MCELIECE-"):
 		m := pqKEM("mcelience", a.ParamSet, n, true)
 		if m.Note == "" {
-			m.Note = "Classic McEliece (ejaan Ruj_CryptoMap)"
+			m.Note = "Classic McEliece (ejaan mengikut Ruj_CryptoMap)"
 		}
 		return m
 	case strings.Contains(u, "NTRU-HPS-"):
@@ -144,7 +162,7 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case reSLH.MatchString(n):
 		s := reSLH.FindStringSubmatch(n)
 		if s[1] == "" {
-			return Mapped{PrimSignature, "SLH-DSA", s[2], "", false, "varian hash (SHA2/SHAKE) tidak diketahui"}
+			return Mapped{PrimSignature, "SLH-DSA", s[2], "", false, "varian hash (SHA2 atau SHAKE) tidak dapat dikenal pasti"}
 		}
 		return Mapped{PrimSignature, "SLH-DSA-" + s[1], s[2], "", slhSizes[s[2]], ""}
 	case strings.HasPrefix(u, "FN-DSA-"):
@@ -159,7 +177,7 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 		if a.Primitive == "signature" || a.Primitive == "" {
 			return Mapped{PrimSignature, "ShangMi2 (SM2)", a.ParamSet, "", true, ""}
 		}
-		return Mapped{PrimAsymmetric, "ShangMi2 (SM2)", a.ParamSet, PurposeKeyExchange, false, "SM2 untuk " + a.Primitive + "; Ruj_CryptoMap menyenaraikannya sebagai tandatangan"}
+		return Mapped{PrimAsymmetric, "ShangMi2 (SM2)", a.ParamSet, PurposeKeyExchange, false, "SM2 digunakan untuk " + primitiveTerm(a.Primitive) + "; Ruj_CryptoMap hanya menyenaraikan SM2 sebagai digital signature"}
 	case strings.HasPrefix(u, "ECIES"):
 		return Mapped{PrimAsymmetric, "ECIES-KEM", curveSize(a), PurposeKeyExchange, true, ""}
 	case strings.HasPrefix(u, "ELGAMAL"):
@@ -177,13 +195,13 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case strings.HasPrefix(u, "ECDSA"):
 		m := Mapped{PrimSignature, "Elliptic Curve Digital Signature Algorithm (ECDSA)", curveSize(a), "", true, ""}
 		if h := hashName(n); h != "" {
-			m.Note = "dengan " + h
+			m.Note = "menggunakan " + h
 		}
 		return m
 	case strings.HasPrefix(u, "RSASSA-PSS"):
 		m := Mapped{PrimSignature, "RSA-PSS (RSA-Probabilistic Signature Scheme)", "", "", true, ""}
 		if h := hashName(n); h != "" {
-			m.Note = "dengan " + h
+			m.Note = "menggunakan " + h
 		}
 		return m
 	case strings.HasPrefix(u, "RSA-OAEP"):
@@ -191,19 +209,19 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case strings.HasPrefix(u, "RSA-KEM"):
 		return Mapped{PrimAsymmetric, "RSA-KEM", a.ParamSet, PurposeKeyExchange, true, ""}
 	case strings.HasPrefix(u, "RSA-SHA"):
-		return Mapped{PrimSignature, "RSA PKCS#1 v1.5", "", "", false, "dengan " + hashName(n)}
+		return Mapped{PrimSignature, "RSA PKCS#1 v1.5", "", "", false, "menggunakan " + hashName(n)}
 	case u == "RSA" || strings.HasPrefix(u, "RSA-"):
 		size := a.ParamSet
 		if a.Primitive == "pke" && ctx.Role != RolePublicKey {
-			return Mapped{PrimAsymmetric, "RSA PKCS#1 v1.5", size, PurposeKeyExchange, false, "pengangkutan kunci RSA (tanpa kerahsiaan hadapan)"}
+			return Mapped{PrimAsymmetric, "RSA PKCS#1 v1.5", size, PurposeKeyExchange, false, "RSA key transport, tanpa forward secrecy"}
 		}
 		m := Mapped{PrimSignature, "RSA", size, "", false, ""}
-		if ctx.Role == RolePublicKey {
-			m.Note = "kunci awam RSA; dalam TLS 1.3 tandatangan jabat tangan menggunakan RSA-PSS"
+		if ctx.Role == RolePublicKey && (ctx.KeyFormat == FormatX509 || strings.EqualFold(ctx.Protocol, "TLS")) {
+			m.Note = "RSA public key; untuk TLS 1.3, handshake signature menggunakan RSA-PSS"
 		}
 		return m
 	case u == "DSA" || strings.HasPrefix(u, "DSA-"):
-		return Mapped{PrimSignature, "DSA", a.ParamSet, "", false, "lapuk"}
+		return Mapped{PrimSignature, "DSA", a.ParamSet, "", false, "usang"}
 
 	// Random bit generators and key derivation
 	case strings.Contains(u, "DRBG"):
@@ -214,7 +232,7 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 			m.Algorithm, m.InMap = "PBDKF2-HMAC-SHA3", sha3Sizes[a.ParamSet]
 		}
 		if strings.HasPrefix(u, "SCRAM-") {
-			m.Note = n + ": kata laluan disimpan dengan PBKDF2-HMAC"
+			m.Note = n + ": kata laluan disimpan menggunakan PBKDF2-HMAC"
 		}
 		return m
 	case strings.HasPrefix(u, "HKDF"):
@@ -261,7 +279,7 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 		}
 		m := Mapped{PrimBlockCipher, "AES", size, "", aesSizes[size], ""}
 		if mode != "" {
-			m.Note = "mod " + mode
+			m.Note = "mod operasi " + mode
 		}
 		return m
 	case strings.HasPrefix(u, "CAMELLIA"):
@@ -273,24 +291,24 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case strings.HasPrefix(u, "SM4"):
 		m := Mapped{PrimBlockCipher, "SM4", "128", "", false, ""}
 		if mode := modeOf(u); mode != "" {
-			m.Note = "mod " + mode
+			m.Note = "mod operasi " + mode
 			if mode == "GCM" || mode == "CCM" {
 				m.Primitive = PrimAE
 			}
 		}
 		return m
 	case u == "3DES" || u == "DES" || u == "BLOWFISH":
-		return Mapped{PrimBlockCipher, n, a.ParamSet, "", false, "lapuk"}
+		return Mapped{PrimBlockCipher, n, a.ParamSet, "", false, "usang"}
 	case u == "RC4":
-		return Mapped{PrimStream, "RC4", "", "", false, "rosak secara klasik"}
+		return Mapped{PrimStream, "RC4", "", "", false, "telah dipecahkan secara klasik"}
 
 	// MACs and KDFs
 	case strings.HasPrefix(u, "PRF-HMAC-"):
-		return Mapped{PrimKDF, "PRF " + strings.TrimPrefix(n, "PRF-"), hashBits(n), "", false, "fungsi PRF IKE"}
+		return Mapped{PrimKDF, "PRF " + strings.TrimPrefix(n, "PRF-"), hashBits(n), "", false, "PRF bagi IKE"}
 	case strings.HasPrefix(u, "HMAC-"):
-		m := Mapped{PrimMAC, "HMAC", hashBits(n), "", true, "dengan " + hashName(n)}
+		m := Mapped{PrimMAC, "HMAC", hashBits(n), "", true, "menggunakan " + hashName(n)}
 		if strings.Contains(u, "MD5") || strings.Contains(u, "SHA1") {
-			m.Note += " (lapuk)"
+			m.Note += " (usang)"
 		}
 		return m
 	case strings.HasPrefix(u, "KMAC"):
@@ -304,27 +322,27 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case a.Primitive == "hash" && tls && strings.HasPrefix(u, "SHA-"):
 		size := strings.TrimPrefix(n, "SHA-")
 		if ctx.Version == "1.3" {
-			return Mapped{PrimKDF, "Two Step HMAC-KDF-SHA", size, "", kdfSizes[size], "HKDF dalam jadual kunci TLS 1.3"}
+			return Mapped{PrimKDF, "Two Step HMAC-KDF-SHA", size, "", kdfSizes[size], "HKDF dalam key schedule TLS 1.3"}
 		}
-		return Mapped{PrimKDF, "TLS PRF (HMAC-" + n + ")", size, "", false, "PRF TLS " + ctx.Version}
+		return Mapped{PrimKDF, "TLS PRF (HMAC-" + n + ")", size, "", false, "PRF bagi TLS " + ctx.Version}
 	case strings.HasPrefix(u, "SHA3-"):
 		size := strings.TrimPrefix(n, "SHA3-")
 		return Mapped{PrimHash, "SHA3", size, "", sha3Sizes[size], ""}
 	case u == "SM3":
 		return Mapped{PrimHash, "SM3", "256", "", true, ""}
 	case u == "SHA-1" || u == "MD5":
-		return Mapped{PrimHash, n, a.ParamSet, "", false, "rosak secara klasik"}
+		return Mapped{PrimHash, n, a.ParamSet, "", false, "telah dipecahkan secara klasik"}
 	case strings.HasPrefix(u, "SHA-"):
 		size := strings.TrimPrefix(n, "SHA-")
 		m := Mapped{PrimHash, "SHA2", size, "", sha2Sizes[size], ""}
 		if !m.InMap {
-			m.Note = "saiz " + size + " tiada dalam Ruj_CryptoMap"
+			m.Note = "saiz " + size + " tidak tersenarai dalam Ruj_CryptoMap"
 		}
 		return m
 	case strings.HasPrefix(u, "BLAKE2"):
 		return Mapped{PrimHash, n, a.ParamSet, "", false, ""}
 	}
-	return Mapped{PrimNA, n, a.ParamSet, "", false, "algoritma tidak dikenal pasti; semak secara manual"}
+	return Mapped{PrimNA, n, a.ParamSet, "", false, "algoritma tidak dapat dikenal pasti; sila semak secara manual"}
 }
 
 const (
@@ -332,11 +350,21 @@ const (
 	dhEE   = "DH Ephemeral-Ephemeral (C(2e, 0s))"
 )
 
+func primitiveTerm(p string) string {
+	switch p {
+	case "key-agree":
+		return "key agreement"
+	case "pke":
+		return "public key encryption"
+	}
+	return p
+}
+
 func pqKEM(alg, size, name string, inMap bool) Mapped {
 	m := Mapped{PrimAsymmetric, alg, size, PurposeKeyExchange, inMap, ""}
 	for _, p := range []string{"X25519-", "X448-", "P256-", "P384-", "P521-"} {
 		if strings.HasPrefix(strings.ToUpper(name), p) {
-			m.Note = "hibrid " + name + ": " + alg + " bersama ECDH klasik"
+			m.Note = "hibrid " + name + ": " + alg + " digabungkan dengan ECDH klasik"
 		}
 	}
 	return m

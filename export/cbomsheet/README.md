@@ -1,7 +1,8 @@
 # CBOM sheet export
 
 `qsafe export cbom` writes the rows of the "(CBOM)" inventory table as a
-CSV file (UTF-8 with BOM, opens directly in Excel). Each crypto algorithm found
+CSV file (UTF-8 with BOM, opens directly in Excel), or as an XLSX workbook
+when `-out` ends in `.xlsx`. Each crypto algorithm found
 by a scan becomes one row, placed on **Ruj_CryptoMap** (primitive, algorithm
 name and size as the map spells them).
 
@@ -50,12 +51,18 @@ or certification. Review every row before you submit anything.
 3. Export:
 
    ```sh
-   qsafe export cbom -assets assets.json -out cbom.csv *.json
+   qsafe export cbom -assets assets.json -out cbom.xlsx *.json
    ```
 
    Inputs can also be CycloneDX CBOM JSON. Paste the rows into the sheet; the
    last column, **Catatan (QSafe)**, is not part of the sheet and explains each
-   row (not in Ruj_CryptoMap, quantum risk, where it was found).
+   row in Malay: whether the algorithm is listed in Ruj_CryptoMap, how the key
+   or algorithm is used, its quantum risk, and where it was found. Locations
+   are summarised at the end of the note: one location is shown in full; more
+   are counted per directory (`lokasi: /etc/apt/trusted.gpg.d (9),
+   /usr/share/keyrings (2), +1 lagi`). English technical terms (*public key*,
+   *handshake*, *forward secrecy* …) are kept untranslated; the XLSX output
+   sets them in italics, which CSV cannot carry.
 
 ## What is filled and how
 
