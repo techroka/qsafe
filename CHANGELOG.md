@@ -26,11 +26,26 @@ change under `Unreleased` in the same pull request.
 - `qsafe agent`: PEM public keys (`BEGIN PUBLIC KEY` and `BEGIN RSA PUBLIC
   KEY`) in `.pub` files, such as Alpine apk signing keys in `/etc/apk/keys/`,
   are now reported instead of being dropped as unparseable OpenSSH keys.
+- Classifier and `qsafe export cbom`: more Ruj_CryptoMap algorithms are
+  recognised and placed on their rows: SM2, SM3, SM4, LMS, XMSS, XMSS^MT,
+  RSA-OAEP, RSA-KEM, ECIES, FrodoKEM, eFrodoKEM, HQC, Classic McEliece,
+  NTRU-HPS/HRSS (alone or in hybrid TLS groups), XChaCha20-Poly1305, ChaCha20,
+  KMAC, SHA-512/224, SHA-512/256, PBKDF2, scrypt, bcrypt, Argon2, HKDF and the
+  SP 800-90A DRBGs.
 
 ### Fixed
 
 - Classifier: ECDSA keys on brainpool curves are no longer reported as
   ECDSA-P256, and ElGamal and EdDSA are recognised as quantum-vulnerable.
+- Classifier: AES-GCM-SIV is no longer reported as AES-GCM, AES-SIV is
+  authenticated encryption rather than a CMAC, and a CTR_DRBG is no longer an
+  AES-CTR cipher.
+- Classifier: PostgreSQL `scram-sha-256` password storage is reported as
+  `SCRAM-SHA-256` (PBKDF2-HMAC-SHA-256) instead of a bare SHA-256 hash.
+- CBOM: cipher modes CycloneDX 1.6 does not list (XTS, OCB, SIV, GCM-SIV) are
+  written as `other`, so the CBOM stays schema-valid.
+- `qsafe export cbom`: ElGamal and EdDSA keys are placed under Asymmetric
+  Encryption and Digital Signature instead of `n/a`.
 
 ## [0.1.0] - 2026-12-16
 
