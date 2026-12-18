@@ -210,13 +210,13 @@ func Classify(raw, hint string, bits int) Classification {
 		if strings.HasPrefix(c, "scram") {
 			name = strings.TrimSuffix("SCRAM-"+h.Canonical, "-")
 		}
-		return passwordKDF(name, "PBKDF2", h.ParamSet)
+		return stretchKDF(name, "PBKDF2", h.ParamSet)
 	case strings.HasPrefix(c, "scrypt"):
-		return passwordKDF("scrypt", "scrypt", "")
+		return stretchKDF("scrypt", "scrypt", "")
 	case strings.HasPrefix(c, "bcrypt"):
-		return passwordKDF("bcrypt", "bcrypt", "")
+		return stretchKDF("bcrypt", "bcrypt", "")
 	case reArgon2.MatchString(c):
-		return passwordKDF("Argon2"+reArgon2.FindStringSubmatch(c)[1], "Argon2", "")
+		return stretchKDF("Argon2"+reArgon2.FindStringSubmatch(c)[1], "Argon2", "")
 	case strings.Contains(c, "hkdf"):
 		h := hashOf(c)
 		name := "HKDF"
@@ -465,7 +465,7 @@ func statefulHBS(name string) Classification {
 		Reason: "stateful hash-based signature (NIST SP 800-208); secure only while no one-time key is reused"}
 }
 
-func passwordKDF(name, family, param string) Classification {
+func stretchKDF(name, family, param string) Classification {
 	return Classification{Canonical: name, Primitive: "kdf", ParamSet: param, Family: family, Risk: RiskWeakened,
 		Reason: "password-based: Grover speeds up password guessing; strength rests on password entropy and work factor"}
 }
