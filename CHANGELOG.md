@@ -32,6 +32,16 @@ change under `Unreleased` in the same pull request.
   NTRU-HPS/HRSS (alone or in hybrid TLS groups), XChaCha20-Poly1305, ChaCha20,
   KMAC, SHA-512/224, SHA-512/256, PBKDF2, scrypt, bcrypt, Argon2, HKDF and the
   SP 800-90A DRBGs.
+- `qsafe export cbom -out FILE.xlsx` writes the sheet as an XLSX workbook
+  (standard library only), with English technical terms in the Catatan
+  column set in italics.
+
+### Changed
+
+- `qsafe export cbom`: Catatan notes are rewritten in formal Malay, keeping
+  English technical terms such as *public key* and *forward secrecy*
+  untranslated. Locations no longer list every path: one location is shown
+  in full, more are summarised per directory with counts and "+N lagi".
 
 ### Fixed
 
@@ -46,6 +56,9 @@ change under `Unreleased` in the same pull request.
   written as `other`, so the CBOM stays schema-valid.
 - `qsafe export cbom`: ElGamal and EdDSA keys are placed under Asymmetric
   Encryption and Digital Signature instead of `n/a`.
+- `qsafe export cbom`: the RSA note about RSA-PSS handshake signatures in
+  TLS 1.3 is given only for X.509 and TLS keys. OpenPGP keyring keys are
+  noted as package-signing keys, SSH and PEM keys by their format.
 
 ## [0.1.0] - 2026-12-16
 

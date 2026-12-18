@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"sort"
+	"strings"
 
 	"qsafe/export/cbomsheet"
 	"qsafe/job"
@@ -19,7 +20,7 @@ import (
 )
 
 func exportUsage() {
-	fmt.Fprintln(os.Stderr, `  qsafe export cbom [-assets FILE] [-out FILE] JOB_OR_CBOM.json...   write the CBOM sheet as CSV
+	fmt.Fprintln(os.Stderr, `  qsafe export cbom [-assets FILE] [-out FILE] JOB_OR_CBOM.json...   write the CBOM sheet as CSV (XLSX when FILE ends in .xlsx)
   qsafe export assets [-out FILE] JOB_OR_CBOM.json...                write a starter assets file to fill in`)
 }
 
@@ -33,7 +34,7 @@ func runExport(args []string) error {
 func cmdExportCBOM(args []string) error {
 	fs := flag.NewFlagSet("export cbom", flag.ExitOnError)
 	assetsPath := fs.String("assets", "", "assets file (JSON) with the columns a scan cannot know; see 'qsafe export assets'")
-	out := fs.String("out", "", "CSV file to write (default stdout)")
+	out := fs.String("out", "", "file to write: XLSX when it ends in .xlsx, otherwise CSV (default stdout, CSV)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: qsafe export cbom [-assets FILE] [-out FILE] JOB_OR_CBOM.json...")
 		fmt.Fprintln(os.Stderr, "\nInputs are job files from 'qsafe agent scan -out' or CycloneDX CBOM JSON.")
@@ -65,7 +66,11 @@ func cmdExportCBOM(args []string) error {
 		}
 	}
 	rows := cbomsheet.Rows(boms, assets)
-	return writeOut(*out, false, func(w io.Writer) error { return cbomsheet.WriteCSV(w, rows) }, fmt.Sprintf("%d rows", len(rows)))
+	write := cbomsheet.WriteCSV
+	if strings.HasSuffix(strings.ToLower(*out), ".xlsx") {
+		write = cbomsheet.WriteXLSX
+	}
+	return writeOut(*out, false, func(w io.Writer) error { return write(w, rows) }, fmt.Sprintf("%d rows", len(rows)))
 }
 
 func cmdExportAssets(args []string) error {

@@ -183,7 +183,7 @@ Everything ships as one binary: `qsafe <tool> <command> [flags]`.
 | `qsafe report history FINDING_ID` | A finding's triage history |
 | `qsafe report notify-test` | Send a sample notification with the `QSAFE_NOTIFY_*` settings |
 | `qsafe export assets FILE...` | Write a starter assets file (the sheet columns a scan cannot know) |
-| `qsafe export cbom -assets A FILE...` | Write the CBOM sheet as CSV from job files or CBOMs; see [export/cbomsheet](export/cbomsheet/README.md) |
+| `qsafe export cbom -assets A FILE...` | Write the CBOM sheet as CSV, or XLSX with `-out FILE.xlsx`, from job files or CBOMs; see [export/cbomsheet](export/cbomsheet/README.md) |
 | `qsafe version` | Print the build version |
 
 `qsafe help`, `qsafe <tool> help` and `qsafe <tool> <command> -h` show usage and

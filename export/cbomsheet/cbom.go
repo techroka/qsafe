@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -163,6 +164,7 @@ type draft struct {
 	row      Row
 	versions []string
 	notes    []string
+	locs     []string
 	order    int
 }
 
@@ -170,7 +172,7 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 	libs := cryptoLibraries(boms)
 	merged := map[string]*draft{}
 	var keys []string
-	add := func(r Row, version, note string, order int) {
+	add := func(r Row, version, note string, locs []string, order int) {
 		k := strings.Join([]string{r.Protocol, r.Primitive, r.Algorithm, r.Size, r.Purpose, r.Validity, r.DataCategory}, "|")
 		d, ok := merged[k]
 		if !ok {
@@ -187,6 +189,9 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 			if n != "" {
 				d.notes = appendUnique(d.notes, n)
 			}
+		}
+		for _, l := range locs {
+			d.locs = appendUnique(d.locs, l)
 		}
 	}
 
@@ -209,7 +214,7 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 				m := MapAlgorithm(a, Context{Protocol: label, Version: version})
 				r := baseRow(m, label, DataInTransit)
 				r.Library, r.LibraryVersion = pickLibrary(libs, label)
-				add(r, version, noteFor(m, g.byRef[ref], ""), protocolOrder(label))
+				add(r, version, noteFor(m, g.byRef[ref], ""), nil, protocolOrder(label))
 			}
 		}
 
@@ -223,22 +228,22 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 			where := "sijil " + certName(c)
 			if a, ok := g.algorithm(cp.SignatureAlgorithmRef); ok {
 				used[cp.SignatureAlgorithmRef] = true
-				m := MapAlgorithm(a, Context{Protocol: proto, Role: RoleCertSignature})
+				m := MapAlgorithm(a, Context{Protocol: proto, Role: RoleCertSignature, KeyFormat: FormatX509})
 				r := baseRow(m, proto, DataInTransit)
 				r.Validity, r.ValidAfter2030 = validity, after
 				r.Library, r.LibraryVersion = pickLibrary(libs, proto)
-				add(r, version, noteFor(m, g.byRef[cp.SignatureAlgorithmRef], where), 50)
+				add(r, version, noteFor(m, g.byRef[cp.SignatureAlgorithmRef], where), nil, 50)
 			}
 			if a, size, ref, ok := g.keyAlgorithm(cp.SubjectPublicKeyRef); ok {
 				used[ref] = true
 				if size != "" {
 					a.ParamSet = size
 				}
-				m := MapAlgorithm(a, Context{Protocol: proto, Role: RolePublicKey})
+				m := MapAlgorithm(a, Context{Protocol: proto, Role: RolePublicKey, KeyFormat: FormatX509})
 				r := baseRow(m, proto, DataInTransit)
 				r.Validity, r.ValidAfter2030 = validity, after
 				r.Library, r.LibraryVersion = pickLibrary(libs, proto)
-				add(r, version, noteFor(m, g.byRef[ref], where), 51)
+				add(r, version, noteFor(m, g.byRef[ref], where), nil, 51)
 			}
 		}
 
@@ -251,7 +256,7 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 				r := Row{Primitive: NA, Algorithm: firstNonEmpty(rp.Format, k.Name), Size: "", Protocol: NA, ProtocolVersion: NA,
 					Validity: NA, ValidAfter2030: NA, DataCategory: DataAtRest}
 				r.Library, r.LibraryVersion = pickLibrary(libs, "")
-				add(r, "", "stor kunci; kandungan tidak diperiksa ("+location(k)+")", 90)
+				add(r, "", "keystore; kandungannya tidak diperiksa", locations(k), 90)
 				continue
 			}
 			a, ok := g.algorithm(rp.AlgorithmRef)
@@ -266,10 +271,10 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 			if rp.Format == "OpenSSH" {
 				proto, version, category = "SSH", "2.0", DataInTransit
 			}
-			m := MapAlgorithm(a, Context{Protocol: proto, Role: RolePublicKey})
+			m := MapAlgorithm(a, Context{Protocol: proto, Role: RolePublicKey, KeyFormat: rp.Format})
 			r := baseRow(m, proto, category)
 			r.Library, r.LibraryVersion = pickLibrary(libs, proto)
-			add(r, version, noteFor(m, g.byRef[rp.AlgorithmRef], location(k)), 60)
+			add(r, version, noteFor(m, g.byRef[rp.AlgorithmRef], ""), locations(k), 60)
 		}
 
 		for _, a := range g.algorithms {
@@ -279,7 +284,7 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 			m := MapAlgorithm(algoOf(a), Context{})
 			r := baseRow(m, NA, "")
 			r.Library, r.LibraryVersion = pickLibrary(libs, "")
-			add(r, "", noteFor(m, a, "dikesan di "+location(a)+"; sahkan penggunaan dan Kategori Data"), 80)
+			add(r, "", noteFor(m, a, "sila sahkan penggunaan dan Kategori Data"), locations(a), 80)
 		}
 	}
 
@@ -312,7 +317,11 @@ func assetRows(name string, boms []*normaliser.BOM, meta Asset) []Row {
 			r.Library, r.LibraryVersion = meta.Library, meta.LibraryVer
 		}
 		r.External = meta.ExternalShare
-		r.Note = strings.Join(d.notes, "; ")
+		notes := d.notes
+		if l := locationSummary(d.locs); l != "" {
+			notes = append(notes[:len(notes):len(notes)], l)
+		}
+		r.Note = strings.Join(notes, "; ")
 		rows = append(rows, r)
 	}
 	return rows
@@ -342,7 +351,7 @@ func baseRow(m Mapped, protocol, category string) Row {
 func noteFor(m Mapped, c normaliser.Component, extra string) string {
 	var n []string
 	if !m.InMap {
-		n = append(n, "tiada dalam Ruj_CryptoMap")
+		n = append(n, "tidak tersenarai dalam Ruj_CryptoMap")
 	}
 	if m.Note != "" {
 		n = append(n, m.Note)
@@ -357,12 +366,55 @@ func noteFor(m Mapped, c normaliser.Component, extra string) string {
 }
 
 var riskLabels = map[string]string{
-	normaliser.RiskVulnerable: "terdedah kuantum",
-	normaliser.RiskWeakened:   "dilemahkan kuantum",
+	normaliser.RiskVulnerable: "terdedah (algoritma Shor)",
+	normaliser.RiskWeakened:   "dilemahkan (algoritma Grover)",
 	normaliser.RiskUnknown:    "tidak diketahui",
 	normaliser.RiskPQCHybrid:  "hibrid PQC",
 	normaliser.RiskResistant:  "tahan kuantum",
-	normaliser.RiskPQC:        "pasca-kuantum",
+	normaliser.RiskPQC:        "pasca-kuantum (PQC)",
+}
+
+// locationSummary shortens a row's locations: one stays whole; more are
+// counted per parent directory, the two largest named and the rest as "+N lagi".
+func locationSummary(locs []string) string {
+	if len(locs) == 0 {
+		return ""
+	}
+	if len(locs) == 1 {
+		return "lokasi: " + locs[0]
+	}
+	count, first := map[string]int{}, map[string]string{}
+	var groups []string
+	for _, l := range locs {
+		g := l
+		if strings.Contains(l, "/") {
+			g = path.Dir(l)
+		}
+		if count[g] == 0 {
+			groups, first[g] = append(groups, g), l
+		}
+		count[g]++
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if count[groups[i]] != count[groups[j]] {
+			return count[groups[i]] > count[groups[j]]
+		}
+		return groups[i] < groups[j]
+	})
+	var parts []string
+	shown := 0
+	for _, g := range groups[:min(2, len(groups))] {
+		if count[g] == 1 {
+			parts = append(parts, first[g])
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%d)", g, count[g]))
+		}
+		shown += count[g]
+	}
+	if rest := len(locs) - shown; rest > 0 {
+		parts = append(parts, fmt.Sprintf("+%d lagi", rest))
+	}
+	return "lokasi: " + strings.Join(parts, ", ")
 }
 
 func protocolOrder(label string) int {
@@ -436,11 +488,19 @@ func certName(c normaliser.Component) string {
 	return c.Name
 }
 
-func location(c normaliser.Component) string {
-	if c.Evidence != nil && len(c.Evidence.Occurrences) > 0 {
-		return c.Evidence.Occurrences[0].Location
+func locations(c normaliser.Component) []string {
+	var out []string
+	if c.Evidence != nil {
+		for _, o := range c.Evidence.Occurrences {
+			if o.Location != "" {
+				out = appendUnique(out, o.Location)
+			}
+		}
 	}
-	return c.Name
+	if len(out) == 0 && c.Name != "" {
+		out = []string{c.Name}
+	}
+	return out
 }
 
 // cryptoLibraries lists the crypto libraries the scans found on the asset.
