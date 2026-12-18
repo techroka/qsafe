@@ -70,6 +70,46 @@ func TestClassify(t *testing.T) {
 		{"mlkem768x25519-sha256", HintKeyAgree, 0, "X25519MLKEM768", RiskPQCHybrid, 3},
 		{"SecP384r1MLKEM1024", HintKeyAgree, 0, "SecP384r1MLKEM1024", RiskPQCHybrid, 5},
 		{"sntrup761x25519-sha512@openssh.com", HintKeyAgree, 0, "sntrup761x25519-sha512", RiskPQCHybrid, -1},
+		{"FrodoKEM-640-AES", HintKeyAgree, 0, "FrodoKEM-640-AES", RiskPQC, 1},
+		{"efrodokem976shake", HintKeyAgree, 0, "eFrodoKEM-976-SHAKE", RiskPQC, 3},
+		{"x25519_frodo640aes", HintKeyAgree, 0, "X25519-FrodoKEM-640-AES", RiskPQCHybrid, 1},
+		{"hqc192", HintKeyAgree, 0, "HQC-192", RiskPQC, 3},
+		{"p384_hqc192", HintKeyAgree, 0, "P384-HQC-192", RiskPQCHybrid, 3},
+		{"mceliece6960119f", HintKeyAgree, 0, "Classic-McEliece-6960119f", RiskPQC, 5},
+		{"ntruhps2048677", HintKeyAgree, 0, "NTRU-HPS-2048-677", RiskPQC, 3},
+		{"NTRU-HRSS-701", HintKeyAgree, 0, "NTRU-HRSS-701", RiskPQC, 3},
+		{"LMS_SHA256_M32_H10", HintSignature, 0, "LMS", RiskPQC, -1},
+		{"id-alg-hss-lms-hashsig", HintSignature, 0, "LMS", RiskPQC, -1},
+		{"ssh-xmss@openssh.com", HintSignature, 0, "XMSS", RiskPQC, -1},
+		{"XMSS^MT", HintSignature, 0, "XMSSMT", RiskPQC, -1},
+		{"SM2", HintSignature, 0, "SM2", RiskVulnerable, 0},
+		{"sm2sig_sm3", HintSignature, 0, "SM2", RiskVulnerable, 0},
+		{"ECIES P-256", HintPKE, 0, "ECIES-P256", RiskVulnerable, 0},
+		{"RSA-OAEP", HintPKE, 3072, "RSA-OAEP-3072", RiskVulnerable, 0},
+		{"RSAES-OAEP-SHA256", HintPKE, 0, "RSA-OAEP", RiskVulnerable, 0},
+		{"RSA-KEM", HintPKE, 2048, "RSA-KEM-2048", RiskVulnerable, 0},
+		{"SM3", HintHash, 0, "SM3", RiskWeakened, 2},
+		{"SHA-512/256", HintHash, 0, "SHA-512/256", RiskWeakened, 2},
+		{"sha512_224", HintHash, 0, "SHA-512/224", RiskWeakened, 1},
+		{"hmac-sm3", HintMAC, 0, "HMAC-SM3", RiskResistant, -1},
+		{"AUTH_HMAC_SHA2_512_256", HintMAC, 0, "HMAC-SHA512", RiskResistant, -1},
+		{"SM4-GCM", HintCipher, 0, "SM4-128-GCM", RiskWeakened, 1},
+		{"xchacha20-poly1305", HintCipher, 0, "XChaCha20-Poly1305", RiskResistant, 5},
+		{"ChaCha20", HintCipher, 0, "ChaCha20", RiskResistant, 5},
+		{"AES-256-GCM-SIV", HintCipher, 0, "AES-256-GCM-SIV", RiskResistant, 5},
+		{"AES-128-SIV-CMAC", HintCipher, 0, "AES-128-SIV", RiskWeakened, 1},
+		{"AEAD_AES_SIV_CMAC_256", HintCipher, 0, "AES-SIV", RiskUnknown, -1},
+		{"KMAC256", HintMAC, 0, "KMAC256", RiskResistant, -1},
+		{"PBKDF2WithHmacSHA256", HintNone, 0, "PBKDF2-HMAC-SHA256", RiskWeakened, -1},
+		{"PBKDF2", HintNone, 0, "PBKDF2", RiskWeakened, -1},
+		{"scram-sha-256", HintHash, 0, "SCRAM-SHA-256", RiskWeakened, -1},
+		{"scrypt", HintNone, 0, "scrypt", RiskWeakened, -1},
+		{"bcrypt", HintNone, 0, "bcrypt", RiskWeakened, -1},
+		{"argon2id", HintNone, 0, "Argon2id", RiskWeakened, -1},
+		{"HKDF-SHA384", HintNone, 0, "HKDF-SHA384", RiskResistant, -1},
+		{"CTR_DRBG AES-256", HintNone, 0, "AES-256-CTR-DRBG", RiskResistant, 5},
+		{"HMAC_DRBG SHA-512", HintNone, 0, "HMAC-DRBG-SHA-512", RiskResistant, -1},
+		{"Hash_DRBG SHA-256", HintNone, 0, "Hash-DRBG-SHA-256", RiskWeakened, -1},
 		{"FooCipher9000", HintNone, 0, "FooCipher9000", RiskUnknown, -1},
 	}
 	for _, c := range cases {
@@ -87,6 +127,32 @@ func TestClassify(t *testing.T) {
 	}
 	if Classify("SHA1", HintHash, 0).ClassicalStatus != ClassicalBroken {
 		t.Error("SHA-1 should be classically broken")
+	}
+}
+
+func TestClassifyPrimitiveAndMode(t *testing.T) {
+	cases := []struct{ raw, hint, prim, mode, param string }{
+		{"AES-256-GCM-SIV", HintCipher, "ae", "other", "256"},
+		{"AES-128-SIV-CMAC", HintCipher, "ae", "other", "128"},
+		{"aes256-xts", HintCipher, "block-cipher", "other", "256"},
+		{"AES-128-GCM", HintCipher, "ae", "gcm", "128"},
+		{"AEAD_AES_SIV_CMAC_256", HintCipher, "ae", "other", ""},
+		{"ChaCha20", HintCipher, "stream-cipher", "", "256"},
+		{"CTR_DRBG", HintNone, "drbg", "", ""},
+		{"HMAC_DRBG SHA-256", HintNone, "drbg", "", "256"},
+		{"PBKDF2WithHmacSHA512", HintNone, "kdf", "", "512"},
+		{"HKDF-SHA3-256", HintNone, "kdf", "", "256"},
+		{"FrodoKEM-1344-SHAKE", HintKeyAgree, "kem", "", "1344"},
+		{"RSA-KEM", HintPKE, "kem", "", ""},
+		{"SM2", HintKeyAgree, "key-agree", "", "256"},
+		{"KMAC128", HintMAC, "mac", "", "128"},
+		{"SHA-512/256", HintHash, "hash", "", "512/256"},
+	}
+	for _, c := range cases {
+		got := Classify(c.raw, c.hint, 0)
+		if got.Primitive != c.prim || got.Mode != c.mode || got.ParamSet != c.param {
+			t.Errorf("Classify(%q) = %s/%q/%q, want %s/%q/%q", c.raw, got.Primitive, got.Mode, got.ParamSet, c.prim, c.mode, c.param)
+		}
 	}
 }
 

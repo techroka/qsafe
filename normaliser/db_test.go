@@ -36,12 +36,12 @@ func TestDatabaseTLSFindingsBecomeComponents(t *testing.T) {
 		dbFinding("db-password-hash", map[string]string{"algorithm": "scram-sha-256"}),
 	)
 	want := map[string]string{
-		"TLS 1.3":     RiskVulnerable, // X25519 key exchange
-		"X25519":      RiskVulnerable,
-		"AES-256-GCM": RiskResistant,
-		"ECDH-P256":   RiskVulnerable,
-		"SHA-256":     RiskWeakened,
-		"RSA-SHA256":  RiskVulnerable,
+		"TLS 1.3":       RiskVulnerable, // X25519 key exchange
+		"X25519":        RiskVulnerable,
+		"AES-256-GCM":   RiskResistant,
+		"ECDH-P256":     RiskVulnerable,
+		"SCRAM-SHA-256": RiskWeakened,
+		"RSA-SHA256":    RiskVulnerable,
 	}
 	for name, risk := range want {
 		c, ok := got[name]

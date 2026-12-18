@@ -48,12 +48,79 @@ func TestMapAlgorithm(t *testing.T) {
 		{Algo{Name: "SHA-256", Primitive: "hash", ParamSet: "256"}, Context{}, PrimHash, "SHA2", "256", PurposeIntegrity, false},
 		{Algo{Name: "SHA3-256", Primitive: "hash", ParamSet: "256"}, Context{}, PrimHash, "SHA3", "256", PurposeIntegrity, true},
 		{Algo{Name: "3DES", Primitive: "block-cipher", ParamSet: "168"}, Context{}, PrimBlockCipher, "3DES", "168", PurposeConfidentiality, false},
+		{Algo{Name: "AES-256-GCM-SIV", Primitive: "ae", ParamSet: "256"}, Context{}, PrimAE, "AES-GCM-SIV", "256", PurposeConfidentiality, true},
+		{Algo{Name: "AES-128-SIV", Primitive: "ae", ParamSet: "128"}, Context{}, PrimAE, "AES-SIV-CMAC", "128", PurposeConfidentiality, true},
+		{Algo{Name: "ElGamal-2048", Primitive: "pke", ParamSet: "2048"}, Context{Role: RolePublicKey}, PrimAsymmetric, "ElGamal", "2048", PurposeKeyExchange, false},
+		{Algo{Name: "EdDSA", Primitive: "signature"}, Context{}, PrimSignature, "EdDSA", "", PurposeAuthentication, false},
+		{Algo{Name: "X25519-FrodoKEM-640-AES", Primitive: "kem", ParamSet: "640"}, Context{Protocol: "TLS"}, PrimAsymmetric, "FrodoKEM", "640", PurposeKeyExchange, true},
+		{Algo{Name: "HQC-192", Primitive: "kem", ParamSet: "192"}, Context{}, PrimAsymmetric, "HQC", "192", PurposeKeyExchange, true},
+		{Algo{Name: "XMSSMT", Primitive: "signature"}, Context{Role: RoleCertSignature}, PrimSignature, "XMSSMT", "", PurposeSignature, true},
+		{Algo{Name: "SM2", Primitive: "signature", ParamSet: "256"}, Context{Role: RoleCertSignature}, PrimSignature, "ShangMi2 (SM2)", "256", PurposeSignature, true},
+		{Algo{Name: "RSA-OAEP-3072", Primitive: "pke", ParamSet: "3072"}, Context{}, PrimAsymmetric, "RSA-OAEP", "3072", PurposeKeyExchange, true},
+		{Algo{Name: "SM3", Primitive: "hash", ParamSet: "256"}, Context{}, PrimHash, "SM3", "256", PurposeIntegrity, true},
+		{Algo{Name: "SHA-512/256", Primitive: "hash", ParamSet: "512/256"}, Context{}, PrimHash, "SHA2", "512/256", PurposeIntegrity, true},
+		{Algo{Name: "PBKDF2-HMAC-SHA3256", Primitive: "kdf", ParamSet: "256"}, Context{}, PrimKDF, "PBDKF2-HMAC-SHA3", "256", PurposeKeyDerivation, true},
+		{Algo{Name: "PBKDF2-HMAC-SHA1", Primitive: "kdf", ParamSet: "160"}, Context{}, PrimKDF, "PBDKF2-HMAC-SHA", "160", PurposeKeyDerivation, false},
+		{Algo{Name: "HMAC-DRBG-SHA-256", Primitive: "drbg", ParamSet: "256"}, Context{}, PrimDRBG, "HMAC-SHA2-DRBG", "256", "", true},
 		{Algo{Name: "mystery", Primitive: "unknown"}, Context{}, PrimNA, "mystery", "", "", false},
 	}
 	for _, c := range cases {
 		m := MapAlgorithm(c.a, c.ctx)
 		if m.Primitive != c.prim || m.Algorithm != c.alg || m.Size != c.size || m.Purpose != c.purpose || m.InMap != c.inMap {
 			t.Errorf("%s: got %+v, want %s / %s / %s / %s / inMap=%v", c.a.Name, m, c.prim, c.alg, c.size, c.purpose, c.inMap)
+		}
+	}
+}
+
+// TestClassifiedNamesReachMap feeds classifier output to MapAlgorithm, so a renamed canonical name cannot fall off the map.
+func TestClassifiedNamesReachMap(t *testing.T) {
+	cases := []struct {
+		raw, hint string
+		bits      int
+		prim, alg string
+		size      string
+		inMap     bool
+	}{
+		{"AES-256-GCM-SIV", normaliser.HintCipher, 0, PrimAE, "AES-GCM-SIV", "256", true},
+		{"AES-256-SIV-CMAC", normaliser.HintCipher, 0, PrimAE, "AES-SIV-CMAC", "256", true},
+		{"xchacha20-poly1305", normaliser.HintCipher, 0, PrimAE, "XChaCha20-Poly1305", "256", true},
+		{"ChaCha20", normaliser.HintCipher, 0, PrimStream, "ChaCha20", "256", true},
+		{"ElGamal", normaliser.HintPKE, 2048, PrimAsymmetric, "ElGamal", "2048", false},
+		{"EdDSA", normaliser.HintSignature, 0, PrimSignature, "EdDSA", "", false},
+		{"SM2", normaliser.HintSignature, 0, PrimSignature, "ShangMi2 (SM2)", "256", true},
+		{"SM3", normaliser.HintHash, 0, PrimHash, "SM3", "256", true},
+		{"hmac-sm3", normaliser.HintMAC, 0, PrimMAC, "HMAC", "256", true},
+		{"SM4-CBC", normaliser.HintCipher, 0, PrimBlockCipher, "SM4", "128", false},
+		{"LMS_SHA256_M32_H10", normaliser.HintSignature, 0, PrimSignature, "LMS", "", true},
+		{"ssh-xmss@openssh.com", normaliser.HintSignature, 0, PrimSignature, "XMSS", "", true},
+		{"XMSS^MT", normaliser.HintSignature, 0, PrimSignature, "XMSSMT", "", true},
+		{"RSAES-OAEP", normaliser.HintPKE, 2048, PrimAsymmetric, "RSA-OAEP", "2048", true},
+		{"RSA-KEM", normaliser.HintPKE, 2048, PrimAsymmetric, "RSA-KEM", "2048", true},
+		{"ECIES P-384", normaliser.HintPKE, 0, PrimAsymmetric, "ECIES-KEM", "P-384", true},
+		{"frodo976shake", normaliser.HintKeyAgree, 0, PrimAsymmetric, "FrodoKEM", "976", true},
+		{"efrodokem640aes", normaliser.HintKeyAgree, 0, PrimAsymmetric, "eFrodoKEM", "640", true},
+		{"hqc256", normaliser.HintKeyAgree, 0, PrimAsymmetric, "HQC", "256", true},
+		{"mceliece348864", normaliser.HintKeyAgree, 0, PrimAsymmetric, "mcelience", "348864", true},
+		{"ntruhps4096821", normaliser.HintKeyAgree, 0, PrimAsymmetric, "NTRUHPS", "4096-821", true},
+		{"ntruhrss701", normaliser.HintKeyAgree, 0, PrimAsymmetric, "NTRUHRSS", "701", true},
+		{"SHA-512/224", normaliser.HintHash, 0, PrimHash, "SHA2", "512/224", true},
+		{"KMAC128", normaliser.HintMAC, 0, PrimMAC, "KMAC", "128", true},
+		{"PBKDF2WithHmacSHA512", normaliser.HintNone, 0, PrimKDF, "PBDKF2-HMAC-SHA", "512", true},
+		{"scram-sha-256", normaliser.HintHash, 0, PrimKDF, "PBDKF2-HMAC-SHA", "256", true},
+		{"HKDF-SHA256", normaliser.HintNone, 0, PrimKDF, "Two Step HMAC-KDF-SHA", "256", true},
+		{"HKDF-SHA3-384", normaliser.HintNone, 0, PrimKDF, "Two Step HMAC-KDF-SHA3", "384", true},
+		{"argon2id", normaliser.HintNone, 0, PrimKDF, "Argon", "Argon2id", true},
+		{"bcrypt", normaliser.HintNone, 0, PrimKDF, "bcrypt", "", true},
+		{"scrypt", normaliser.HintNone, 0, PrimKDF, "scrypt", "", true},
+		{"CTR_DRBG AES-128", normaliser.HintNone, 0, PrimDRBG, "AES-CTR-DRBG", "128", true},
+		{"HMAC_DRBG SHA-384", normaliser.HintNone, 0, PrimDRBG, "HMAC-SHA2-DRBG", "384", true},
+		{"Hash_DRBG SHA-512", normaliser.HintNone, 0, PrimDRBG, "SHA2-DRBG", "512", true},
+	}
+	for _, c := range cases {
+		cl := normaliser.Classify(c.raw, c.hint, c.bits)
+		m := MapAlgorithm(Algo{Name: cl.Canonical, Primitive: cl.Primitive, ParamSet: cl.ParamSet, Curve: cl.Curve}, Context{})
+		if m.Primitive != c.prim || m.Algorithm != c.alg || m.Size != c.size || m.InMap != c.inMap {
+			t.Errorf("%s (%s): got %+v, want %s / %s / %s / inMap=%v", c.raw, cl.Canonical, m, c.prim, c.alg, c.size, c.inMap)
 		}
 	}
 }

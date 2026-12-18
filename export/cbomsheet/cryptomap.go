@@ -118,6 +118,24 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 		return Mapped{PrimAsymmetric, "ML-KEM", size, PurposeKeyExchange, mlkemSizes[size], ""}
 	case strings.Contains(u, "SNTRUP761"):
 		return Mapped{PrimAsymmetric, n, "", PurposeKeyExchange, false, "hibrid NTRU Prime + X25519"}
+	case strings.Contains(u, "FRODOKEM-"):
+		alg := "FrodoKEM"
+		if strings.Contains(u, "EFRODOKEM-") {
+			alg = "eFrodoKEM"
+		}
+		return pqKEM(alg, a.ParamSet, n, true)
+	case strings.Contains(u, "HQC-"):
+		return pqKEM("HQC", a.ParamSet, n, aesSizes[a.ParamSet])
+	case strings.Contains(u, "MCELIECE-"):
+		m := pqKEM("mcelience", a.ParamSet, n, true)
+		if m.Note == "" {
+			m.Note = "Classic McEliece (ejaan Ruj_CryptoMap)"
+		}
+		return m
+	case strings.Contains(u, "NTRU-HPS-"):
+		return pqKEM("NTRUHPS", a.ParamSet, n, true)
+	case strings.Contains(u, "NTRU-HRSS-"):
+		return pqKEM("NTRUHRSS", a.ParamSet, n, true)
 
 	// Post-quantum signatures
 	case strings.HasPrefix(u, "ML-DSA-"):
@@ -133,7 +151,21 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 		size := strings.TrimPrefix(n, "FN-DSA-")
 		return Mapped{PrimSignature, "Falcon", size, "", size == "512" || size == "1024", ""}
 
+	case u == "LMS" || u == "XMSS" || u == "XMSSMT":
+		return Mapped{PrimSignature, n, a.ParamSet, "", true, ""}
+
 	// Classical public key
+	case u == "SM2":
+		if a.Primitive == "signature" || a.Primitive == "" {
+			return Mapped{PrimSignature, "ShangMi2 (SM2)", a.ParamSet, "", true, ""}
+		}
+		return Mapped{PrimAsymmetric, "ShangMi2 (SM2)", a.ParamSet, PurposeKeyExchange, false, "SM2 untuk " + a.Primitive + "; Ruj_CryptoMap menyenaraikannya sebagai tandatangan"}
+	case strings.HasPrefix(u, "ECIES"):
+		return Mapped{PrimAsymmetric, "ECIES-KEM", curveSize(a), PurposeKeyExchange, true, ""}
+	case strings.HasPrefix(u, "ELGAMAL"):
+		return Mapped{PrimAsymmetric, "ElGamal", a.ParamSet, "", false, "ElGamal klasik; Ruj_CryptoMap hanya menyenaraikan Exponential ElGamal Encryption"}
+	case u == "EDDSA":
+		return Mapped{PrimSignature, "EdDSA", a.ParamSet, "", false, ""}
 	case u == "ED25519" || u == "ED448":
 		return Mapped{PrimSignature, "EdDSA (" + n + ")", a.ParamSet, "", false, ""}
 	case u == "X25519" || u == "X448":
@@ -154,6 +186,10 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 			m.Note = "dengan " + h
 		}
 		return m
+	case strings.HasPrefix(u, "RSA-OAEP"):
+		return Mapped{PrimAsymmetric, "RSA-OAEP", a.ParamSet, PurposeKeyExchange, true, ""}
+	case strings.HasPrefix(u, "RSA-KEM"):
+		return Mapped{PrimAsymmetric, "RSA-KEM", a.ParamSet, PurposeKeyExchange, true, ""}
 	case strings.HasPrefix(u, "RSA-SHA"):
 		return Mapped{PrimSignature, "RSA PKCS#1 v1.5", "", "", false, "dengan " + hashName(n)}
 	case u == "RSA" || strings.HasPrefix(u, "RSA-"):
@@ -169,9 +205,38 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case u == "DSA" || strings.HasPrefix(u, "DSA-"):
 		return Mapped{PrimSignature, "DSA", a.ParamSet, "", false, "lapuk"}
 
+	// Random bit generators and key derivation
+	case strings.Contains(u, "DRBG"):
+		return mapDRBG(a, u)
+	case strings.HasPrefix(u, "PBKDF2") || strings.HasPrefix(u, "SCRAM-"):
+		m := Mapped{PrimKDF, "PBDKF2-HMAC-SHA", a.ParamSet, "", kdfSizes[a.ParamSet] && !strings.Contains(u, "SHA3"), ""}
+		if strings.Contains(u, "SHA3") {
+			m.Algorithm, m.InMap = "PBDKF2-HMAC-SHA3", sha3Sizes[a.ParamSet]
+		}
+		if strings.HasPrefix(u, "SCRAM-") {
+			m.Note = n + ": kata laluan disimpan dengan PBKDF2-HMAC"
+		}
+		return m
+	case strings.HasPrefix(u, "HKDF"):
+		m := Mapped{PrimKDF, "Two Step HMAC-KDF-SHA", a.ParamSet, "", kdfSizes[a.ParamSet] && !strings.Contains(u, "SHA3"), "HKDF (RFC 5869)"}
+		if strings.Contains(u, "SHA3") {
+			m.Algorithm, m.InMap = "Two Step HMAC-KDF-SHA3", sha3Sizes[a.ParamSet]
+		}
+		return m
+	case strings.HasPrefix(u, "ARGON2"):
+		return Mapped{PrimKDF, "Argon", n, "", true, ""}
+	case u == "BCRYPT" || u == "SCRYPT":
+		return Mapped{PrimKDF, n, "", "", true, ""}
+
 	// Symmetric ciphers
 	case u == "CHACHA20-POLY1305":
 		return Mapped{PrimAE, "ChaCha20-Poly1305", "256", "", true, ""}
+	case u == "XCHACHA20-POLY1305":
+		return Mapped{PrimAE, "XChaCha20-Poly1305", "256", "", true, ""}
+	case u == "CHACHA20":
+		return Mapped{PrimStream, "ChaCha20", "256", "", true, ""}
+	case u == "XCHACHA20":
+		return Mapped{PrimStream, "XChaCha20", "256", "", false, ""}
 	case u == "AES-CMAC":
 		return Mapped{PrimMAC, "CMAC", "", "", true, ""}
 	case u == "AES-GMAC":
@@ -187,8 +252,12 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 			return Mapped{PrimAE, "AES-CCM", size, "", aesSizes[size], ""}
 		case "XTS":
 			return Mapped{PrimBlockCipher, "XTS-AES", size, "", size == "128" || size == "256", ""}
-		case "OCB", "SIV":
-			return Mapped{PrimAE, "AES-" + mode, size, "", false, ""}
+		case "GCM-SIV":
+			return Mapped{PrimAE, "AES-GCM-SIV", size, "", size == "128" || size == "256", ""}
+		case "SIV":
+			return Mapped{PrimAE, "AES-SIV-CMAC", size, "", true, ""}
+		case "OCB":
+			return Mapped{PrimAE, "AES-OCB", size, "", false, ""}
 		}
 		m := Mapped{PrimBlockCipher, "AES", size, "", aesSizes[size], ""}
 		if mode != "" {
@@ -201,6 +270,15 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 			return Mapped{PrimAE, "Camellia-GCM", size, "", false, ""}
 		}
 		return Mapped{PrimBlockCipher, "Camellia", size, "", aesSizes[size], ""}
+	case strings.HasPrefix(u, "SM4"):
+		m := Mapped{PrimBlockCipher, "SM4", "128", "", false, ""}
+		if mode := modeOf(u); mode != "" {
+			m.Note = "mod " + mode
+			if mode == "GCM" || mode == "CCM" {
+				m.Primitive = PrimAE
+			}
+		}
+		return m
 	case u == "3DES" || u == "DES" || u == "BLOWFISH":
 		return Mapped{PrimBlockCipher, n, a.ParamSet, "", false, "lapuk"}
 	case u == "RC4":
@@ -215,6 +293,8 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 			m.Note += " (lapuk)"
 		}
 		return m
+	case strings.HasPrefix(u, "KMAC"):
+		return Mapped{PrimMAC, "KMAC", strings.TrimPrefix(u, "KMAC"), "", true, ""}
 	case strings.HasPrefix(u, "UMAC-"):
 		return Mapped{PrimMAC, "UMAC", strings.TrimPrefix(n, "UMAC-"), "", true, ""}
 	case u == "POLY1305":
@@ -230,6 +310,8 @@ func map1(a Algo, ctx Context, n, u string) Mapped {
 	case strings.HasPrefix(u, "SHA3-"):
 		size := strings.TrimPrefix(n, "SHA3-")
 		return Mapped{PrimHash, "SHA3", size, "", sha3Sizes[size], ""}
+	case u == "SM3":
+		return Mapped{PrimHash, "SM3", "256", "", true, ""}
 	case u == "SHA-1" || u == "MD5":
 		return Mapped{PrimHash, n, a.ParamSet, "", false, "rosak secara klasik"}
 	case strings.HasPrefix(u, "SHA-"):
@@ -249,6 +331,27 @@ const (
 	ecdhEE = "ECDH Ephemeral-Ephemeral (C(2e, 0s))"
 	dhEE   = "DH Ephemeral-Ephemeral (C(2e, 0s))"
 )
+
+func pqKEM(alg, size, name string, inMap bool) Mapped {
+	m := Mapped{PrimAsymmetric, alg, size, PurposeKeyExchange, inMap, ""}
+	for _, p := range []string{"X25519-", "X448-", "P256-", "P384-", "P521-"} {
+		if strings.HasPrefix(strings.ToUpper(name), p) {
+			m.Note = "hibrid " + name + ": " + alg + " bersama ECDH klasik"
+		}
+	}
+	return m
+}
+
+func mapDRBG(a Algo, u string) Mapped {
+	size := a.ParamSet
+	switch {
+	case strings.HasPrefix(u, "AES"):
+		return Mapped{PrimDRBG, "AES-CTR-DRBG", size, "", aesSizes[size], ""}
+	case strings.HasPrefix(u, "HMAC-DRBG"):
+		return Mapped{PrimDRBG, "HMAC-SHA2-DRBG", size, "", kdfSizes[size] && !strings.Contains(u, "SHA3"), ""}
+	}
+	return Mapped{PrimDRBG, "SHA2-DRBG", size, "", kdfSizes[size] && !strings.Contains(u, "SHA3"), ""}
+}
 
 func purpose(prim string, role Role) string {
 	switch prim {
@@ -284,7 +387,7 @@ func kemSize(u, paramSet string) string {
 }
 
 func modeOf(u string) string {
-	for _, m := range []string{"GCM", "CCM", "XTS", "OCB", "SIV", "CBC", "CTR", "CFB", "OFB", "ECB"} {
+	for _, m := range []string{"GCM-SIV", "GCM", "CCM", "XTS", "OCB", "SIV", "CBC", "CTR", "CFB", "OFB", "ECB"} {
 		if strings.HasSuffix(u, "-"+m) {
 			return m
 		}
@@ -298,6 +401,8 @@ func hashName(n string) string {
 	switch {
 	case strings.Contains(u, "MD5"):
 		return "MD5"
+	case strings.Contains(u, "SM3"):
+		return "SM3"
 	case strings.HasSuffix(u, "SHA1"):
 		return "SHA-1"
 	}
@@ -317,6 +422,8 @@ func hashBits(n string) string {
 		return "160"
 	case "MD5":
 		return "128"
+	case "SM3":
+		return "256"
 	}
 	if i := strings.IndexByte(h, '-'); i >= 0 {
 		return h[i+1:]
