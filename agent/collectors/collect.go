@@ -2,11 +2,13 @@
 // Copyright 2026 The Techroka Authors
 
 // Package collectors contains the agent's own metadata collectors (SSH, VPN,
-// Java keystores). Collectors report algorithms and parameters only.
+// Java keystores, OpenPGP keyrings). Collectors report algorithms and
+// parameters only.
 //
 // HARD RULE: collectors never open private key files and never emit private
 // key contents. The walker refuses to hand likely private-key paths to any
-// collector, and every Finding passes through guard.SanitizeFinding.
+// collector (except IsPublicKeyringPath keyrings), and every Finding passes
+// through guard.SanitizeFinding.
 package collectors
 
 import (
@@ -38,7 +40,7 @@ type Collector interface {
 
 // All returns every built-in collector.
 func All() []Collector {
-	return []Collector{SSH{}, VPN{}, Keystore{}}
+	return []Collector{SSH{}, VPN{}, Keystore{}, OpenPGP{}}
 }
 
 // Result is the aggregated output of a collection run.
@@ -80,7 +82,7 @@ func Run(root string, cs []Collector) (Result, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if IsLikelyPrivateKeyPath(path) {
+		if IsLikelyPrivateKeyPath(path) && !IsPublicKeyringPath(displayPath(root, path)) {
 			res.SkippedPrivateKey++
 			return nil
 		}

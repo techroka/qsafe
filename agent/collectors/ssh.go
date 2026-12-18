@@ -4,9 +4,17 @@
 package collectors
 
 import (
+	"bytes"
+	"crypto/dsa"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,6 +33,7 @@ const (
 	TypeSSHConfig    = "ssh-config"
 	TypeSSHHostKey   = "ssh-host-key"
 	TypeSSHPublicKey = "ssh-public-key"
+	TypePEMPublicKey = "pem-public-key"
 )
 
 // sshDirectives are the algorithm-list directives we report (lower-cased).
@@ -140,6 +149,9 @@ func collectPublicKey(path string) ([]job.Finding, []string, error) {
 	if guard.Check(string(data)) != nil {
 		return nil, []string{fmt.Sprintf("%s: skipped, file contains private key material (content not read into findings)", path)}, nil
 	}
+	if bytes.Contains(data, []byte("-----BEGIN PUBLIC KEY-----")) || bytes.Contains(data, []byte("-----BEGIN RSA PUBLIC KEY-----")) {
+		return collectPEMPublicKeys(path, data)
+	}
 	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
 	fields := strings.Fields(line)
 	if len(fields) < 2 {
@@ -172,6 +184,81 @@ func collectPublicKey(path string) ([]job.Finding, []string, error) {
 		Params:    params,
 		Evidence:  fmt.Sprintf("%s %d-bit %s", pk.KeyType, pk.Bits, pk.Fingerprint),
 	}}, nil, nil
+}
+
+// collectPEMPublicKeys parses SPKI and PKCS#1 PEM blocks, e.g. Alpine apk keys.
+func collectPEMPublicKeys(path string, data []byte) ([]job.Finding, []string, error) {
+	var out []job.Finding
+	var notes []string
+	for i := 1; ; i++ {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			break
+		}
+		var pub any
+		var err error
+		format := "SPKI"
+		switch block.Type {
+		case "PUBLIC KEY":
+			pub, err = x509.ParsePKIXPublicKey(block.Bytes)
+		case "RSA PUBLIC KEY":
+			format = "PKCS#1"
+			pub, err = x509.ParsePKCS1PublicKey(block.Bytes)
+		default:
+			continue
+		}
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("%s: PEM block %d is not a parseable public key", path, i))
+			continue
+		}
+		alg, curve, usage, bits := "", "", "signature", 0
+		switch k := pub.(type) {
+		case *rsa.PublicKey:
+			alg, bits, usage = "RSA", k.N.BitLen(), ""
+		case *dsa.PublicKey:
+			alg, bits = "DSA", k.P.BitLen()
+		case *ecdsa.PublicKey:
+			alg, curve, bits = "ECDSA", k.Curve.Params().Name, k.Curve.Params().BitSize
+		case ed25519.PublicKey:
+			alg, bits = "Ed25519", 256
+		case *ecdh.PublicKey:
+			if k.Curve() != ecdh.X25519() {
+				notes = append(notes, fmt.Sprintf("%s: PEM block %d holds an unsupported ECDH key", path, i))
+				continue
+			}
+			alg, bits, usage = "X25519", 256, "encryption"
+		default:
+			notes = append(notes, fmt.Sprintf("%s: PEM block %d holds an unsupported key type %T", path, i, pub))
+			continue
+		}
+		sum := sha256.Sum256(block.Bytes)
+		fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+		params := map[string]string{
+			"key_type":    alg,
+			"bits":        strconv.Itoa(bits),
+			"fingerprint": fp,
+			"format":      format,
+			"source":      "PEM public key file",
+		}
+		if curve != "" {
+			params["curve"] = curve
+		}
+		if usage != "" {
+			params["usage"] = usage
+		}
+		out = append(out, job.Finding{
+			Type:      TypePEMPublicKey,
+			Path:      path,
+			Algorithm: alg,
+			Params:    params,
+			Evidence:  fmt.Sprintf("PEM %s %s %d-bit %s", format, alg, bits, fp),
+		})
+	}
+	if len(out) == 0 && len(notes) == 0 {
+		notes = append(notes, path+": no PEM public key block found")
+	}
+	return out, notes, nil
 }
 
 // SSHPublicKey is the metadata extracted from an OpenSSH public key.

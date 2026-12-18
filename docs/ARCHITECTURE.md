@@ -6,7 +6,7 @@
  host / image / sample dir                                   ingest (127.0.0.1:8080)
 ┌────────────────────────────────────┐   signed JSON    ┌──────────────────────────────────────┐
 │ qsafe agent scan                    │ ───────────────▶ │ POST /v1/jobs                         │
-│  collectors: ssh, vpn, keystore     │  X-QSafe-Agent-Id│  1. agent lookup (agents table)       │
+│  collectors: ssh vpn keystore pgp   │  X-QSafe-Agent-Id│  1. agent lookup (agents table)       │
 │  tools: syft, cbomkit-theia         │  X-QSafe-Signature  2. Ed25519 verify over body bytes  │
 │  optional: grype, testssl.sh, zeek  │                  │  3. agent_id binding, ±5 min window   │
 │        │                            │                  │  4. private-key guard (422 on match)  │
@@ -22,7 +22,8 @@
 
 1. **Agent** (`qsafe agent`, `agent/`) walks the scan root without following
    symlinks. Collectors emit `job.Finding`s: SSH algorithm directives and public
-   host keys, OpenVPN/WireGuard/strongSwan crypto settings, and keystore type by
+   host keys, PEM public keys in `.pub` files, OpenPGP public keys from system
+   keyrings, OpenVPN/WireGuard/strongSwan crypto settings, and keystore type by
    magic bytes. Syft and CBOMkit-theia run as subprocesses (Syft falls back to
    `docker run anchore/syft`). A missing tool becomes a `tool_outputs[]` entry
    with status `unavailable`; it never fails the scan.
@@ -81,7 +82,13 @@ QSafe never reads or sends private key contents. This is enforced in layers:
    the *path* only. WireGuard parsing inspects key *names* and never slices the
    `PrivateKey` value. OpenVPN inline `<key>`/`<tls-crypt>` blocks are skipped.
    Keystores are identified from their first 16 bytes; entries are never parsed
-   and no password is used.
+   and no password is used. `.gpg`/`.asc` files are skipped too, except under
+   known public keyring locations (`/etc/apt/trusted.gpg.d/`, `/etc/apt/keyrings/`,
+   `/usr/share/keyrings/`, `/usr/share/postgresql-common/pgdg/`,
+   `/usr/share/gnupg/`, `/etc/pki/rpm-gpg/` and `/etc/apt/trusted.gpg`,
+   matched as a prefix of the root-relative path). A keyring there that
+   contains any secret key packet, or armour the guard flags, produces no
+   findings; GnuPG keybox files are not parsed.
 2. **Central guard** (`agent/guard`). Every finding, note and tool output passes
    through it. It detects PEM/RFC 7468 private key armour (including RSA, EC, DSA,
    OPENSSH, ENCRYPTED, PGP and SSH2), PuTTY key files, WireGuard

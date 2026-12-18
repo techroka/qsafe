@@ -169,7 +169,9 @@ func Classify(raw, hint string, bits int) Classification {
 		return shor(Classification{Canonical: "X448", Primitive: "key-agree", Curve: "Curve448", ParamSet: "448", Family: "ECDH"})
 	case strings.Contains(c, "ecdsa") || (strings.Contains(c, "idecpublickey") && hint != HintKeyAgree) || (hint == HintSignature && c == "ec"):
 		cl := Classification{Canonical: "ECDSA", Primitive: "signature", Family: "ECDSA"}
-		if m := reECDSAHash.FindStringSubmatch(c); m != nil {
+		if m := reBrainpool.FindStringSubmatch(c); m != nil {
+			cl.Canonical, cl.Curve, cl.ParamSet = "ECDSA-brainpoolP"+m[1]+"r1", "brainpoolP"+m[1]+"r1", m[1]
+		} else if m := reECDSAHash.FindStringSubmatch(c); m != nil {
 			h := firstNonEmpty(m[1:]...)
 			cl.Canonical = "ECDSA-SHA" + h
 			if h == "1" {
@@ -210,6 +212,17 @@ func Classify(raw, hint string, bits int) Classification {
 			cl.ClassicalStatus = ClassicalDeprecated
 		}
 		return shor(cl)
+	case strings.Contains(c, "elgamal"):
+		cl := Classification{Canonical: "ElGamal", Primitive: "pke", Family: "ElGamal"}
+		if bits > 0 {
+			cl.Canonical, cl.ParamSet = "ElGamal-"+strconv.Itoa(bits), strconv.Itoa(bits)
+			if bits < 2048 {
+				cl.ClassicalStatus = ClassicalDeprecated
+			}
+		}
+		return shor(cl)
+	case strings.Contains(c, "eddsa"):
+		return shor(Classification{Canonical: "EdDSA", Primitive: "signature", Family: "EdDSA"})
 	case strings.Contains(c, "rsa"):
 		cl := Classification{Canonical: "RSA", Primitive: "pke", Family: "RSA"}
 		if m := reSigHash.FindStringSubmatch(c); m != nil {

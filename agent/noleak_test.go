@@ -5,7 +5,9 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +76,14 @@ PubkeyAcceptedAlgorithms ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-256
 	write(t, root, "app/keystore.p12", string(k.PKCS12DER), 0o600)
 	write(t, root, "app/keystore.jks", "\xFE\xED\xFE\xED\x00\x00\x00\x02"+string(k.PKCS12DER[22:]), 0o600)
 	write(t, root, "app/keystore.jceks", "\xCE\xCE\xCE\xCE\x00\x00\x00\x02"+string(k.PKCS12DER[22:]), 0o600)
+	// OpenPGP v4 Ed25519: a public keyring and secret-key-packet keyrings holding the real seed.
+	pub := append([]byte{4, 0x66, 0, 0, 0, 27}, k.EdPub...)
+	sec := append(append(append([]byte{}, pub...), 0), k.Ed.Seed()...)
+	write(t, root, "etc/apt/trusted.gpg.d/test.gpg", string(append([]byte{0x98, byte(len(pub))}, pub...)), 0o644)
+	write(t, root, "usr/share/keyrings/leaky.gpg", string(append([]byte{0x94, byte(len(sec))}, sec...)), 0o644)
+	write(t, root, "root/.gnupg/secring.gpg", string(append([]byte{0x94, byte(len(sec))}, sec...)), 0o600)
+	spki, _ := x509.MarshalPKIXPublicKey(&k.RSA.PublicKey)
+	write(t, root, "etc/apk/keys/test.rsa.pub", string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})), 0o644)
 	return root
 }
 
@@ -118,7 +128,7 @@ func TestNoPrivateKeyMaterialLeaves(t *testing.T) {
 
 	// The collectors must still have produced useful metadata.
 	want := map[string]bool{"ssh-config": false, "ssh-host-key": false, "ssh-public-key": false, "vpn-wireguard": false,
-		"vpn-openvpn": false, "vpn-strongswan": false, "java-keystore": false}
+		"vpn-openvpn": false, "vpn-strongswan": false, "java-keystore": false, "openpgp-public-key": false, "pem-public-key": false}
 	keystores := 0
 	for _, f := range j.Findings {
 		if _, ok := want[f.Type]; ok {
@@ -129,6 +139,9 @@ func TestNoPrivateKeyMaterialLeaves(t *testing.T) {
 		}
 		if strings.Contains(f.Path, "misnamed.pub") {
 			t.Errorf("misnamed .pub holding a private key produced a finding")
+		}
+		if strings.Contains(f.Path, "leaky.gpg") || strings.Contains(f.Path, "secring.gpg") {
+			t.Errorf("keyring holding a secret key packet produced a finding: %s", f.Path)
 		}
 	}
 	for typ, seen := range want {
