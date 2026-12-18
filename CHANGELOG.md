@@ -11,6 +11,27 @@ change under `Unreleased` in the same pull request.
 
 ## [Unreleased]
 
+### Added
+
+- `qsafe agent`: OpenPGP keyring collector. Public keyrings in known system
+  locations (`/etc/apt/trusted.gpg`, `/etc/apt/trusted.gpg.d/`,
+  `/etc/apt/keyrings/`, `/usr/share/keyrings/`,
+  `/usr/share/postgresql-common/pgdg/`, `/usr/share/gnupg/`,
+  `/etc/pki/rpm-gpg/`) are now read instead of being skipped as likely
+  private keys. Each primary key and subkey becomes a CBOM public-key
+  component with its algorithm, size, curve and fingerprint. Armored and
+  binary keyrings with v4 and v6 keys are supported. A keyring that holds any
+  secret key packet produces no findings, and `.gpg`/`.asc` files anywhere
+  else (including `~/.gnupg`) stay unopened.
+- `qsafe agent`: PEM public keys (`BEGIN PUBLIC KEY` and `BEGIN RSA PUBLIC
+  KEY`) in `.pub` files, such as Alpine apk signing keys in `/etc/apk/keys/`,
+  are now reported instead of being dropped as unparseable OpenSSH keys.
+
+### Fixed
+
+- Classifier: ECDSA keys on brainpool curves are no longer reported as
+  ECDSA-P256, and ElGamal and EdDSA are recognised as quantum-vulnerable.
+
 ## [0.1.0] - 2026-12-16
 
 First public release.

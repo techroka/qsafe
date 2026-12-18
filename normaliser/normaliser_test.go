@@ -391,3 +391,62 @@ func TestFindingRisk(t *testing.T) {
 		t.Fatalf("hybrid kex risk %s", r)
 	}
 }
+
+func TestPublicKeyFindings(t *testing.T) {
+	pgp := func(alg, bits, curve, usage, fpr, role string) job.Finding {
+		p := map[string]string{"bits": bits, "fingerprint": fpr, "role": role, "user_id": "Archive Key <archive@example.test>"}
+		if curve != "" {
+			p["curve"] = curve
+		}
+		if usage != "" {
+			p["usage"] = usage
+		}
+		return job.Finding{Type: "openpgp-public-key", Collector: "openpgp", Path: "/etc/apt/trusted.gpg.d/archive.asc", Algorithm: alg, Params: p}
+	}
+	fs := []job.Finding{
+		pgp("RSA", "4096", "", "", "AAAA", "primary"),
+		pgp("ECDSA", "256", "P-256", "signature", "BBBB", "subkey"),
+		pgp("Ed25519", "256", "Ed25519Legacy", "signature", "CCCC", "primary"),
+		pgp("ECDH", "256", "Curve25519Legacy", "encryption", "DDDD", "subkey"),
+		pgp("ElGamal", "2048", "", "encryption", "EEEE", "subkey"),
+		{Type: "pem-public-key", Collector: "ssh", Path: "/etc/apk/keys/a.rsa.pub", Algorithm: "RSA", Params: map[string]string{"bits": "4096", "fingerprint": "SHA256:pem"}},
+	}
+	b := NewBuilder(testAsset)
+	b.AddFindings(fs)
+	bom := b.BOM()
+	checkEnvelope(t, bom)
+	for _, want := range []struct{ name, format string }{
+		{"RSA-4096 public-key", "OpenPGP"}, {"ECDSA-P256 public-key", "OpenPGP"}, {"Ed25519 public-key", "OpenPGP"},
+		{"X25519 public-key", "OpenPGP"}, {"ElGamal-2048 public-key", "OpenPGP"},
+	} {
+		c := mustFind(t, bom, AssetRelated, want.name)
+		rp := c.CryptoProperties.RelatedCryptoMaterialProperties
+		if rp.Type != "public-key" || rp.Format != want.format || risk(c) != RiskVulnerable {
+			t.Fatalf("%s: %+v risk %s", want.name, rp, risk(c))
+		}
+	}
+	var pemKey *Component
+	for i := range bom.Components {
+		c := &bom.Components[i]
+		if c.AssetType() == AssetRelated && c.CryptoProperties.RelatedCryptoMaterialProperties.Format == "PEM" {
+			pemKey = c
+		}
+	}
+	if pemKey == nil || pemKey.Name != "RSA-4096 public-key" || risk(pemKey) != RiskVulnerable {
+		t.Fatalf("PEM key component %+v", pemKey)
+	}
+	if c := mustFind(t, bom, AssetAlgorithm, "X25519"); c.CryptoProperties.AlgorithmProperties.Primitive != "key-agree" {
+		t.Fatalf("ECDH subkey primitive %s", c.CryptoProperties.AlgorithmProperties.Primitive)
+	}
+	if c := mustFind(t, bom, AssetAlgorithm, "ElGamal-2048"); c.CryptoProperties.AlgorithmProperties.Primitive != "pke" {
+		t.Fatalf("ElGamal primitive %s", c.CryptoProperties.AlgorithmProperties.Primitive)
+	}
+	if c := mustFind(t, bom, AssetAlgorithm, "RSA-4096"); !strings.Contains(strings.Join(occLocations(c), ","), "/etc/apk/keys/a.rsa.pub") {
+		t.Fatalf("RSA-4096 occurrences %v", occLocations(c))
+	}
+	for _, f := range fs {
+		if r, reason := FindingRisk(f); r != RiskVulnerable {
+			t.Errorf("FindingRisk(%s %s) = %s (%s), want %s", f.Type, f.Algorithm, r, reason, RiskVulnerable)
+		}
+	}
+}

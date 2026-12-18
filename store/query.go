@@ -368,6 +368,7 @@ func (s *Store) loadOccurrences(ctx context.Context, comps []ComponentView, op *
 var findingLabels = map[string]string{
 	"ssh-config": "SSH configuration", "ssh-host-key": "SSH host key", "ssh-public-key": "SSH public key",
 	"vpn-openvpn": "OpenVPN", "vpn-wireguard": "WireGuard", "vpn-strongswan": "strongSwan IPsec", "java-keystore": "Java keystore",
+	"openpgp-public-key": "OpenPGP public key", "pem-public-key": "PEM public key",
 }
 
 // ListFindings returns agent findings and Grype vulnerabilities from each

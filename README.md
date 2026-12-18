@@ -58,7 +58,7 @@ Project documents: [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTIN
 | `cmd/qsafe` | The `qsafe` CLI: `qsafe agent identity\|scan\|submit`, `qsafe ingest serve\|register-agent\|list-agents\|revoke-agent\|restore-agent\|delete-agent\|blob-get`, `qsafe migrate up\|down\|status`, `qsafe crypto check\|status\|encrypt-existing\|decrypt-all\|rotate-kek\|rewrap\|set-min-version`, `qsafe report export\|cbom\|triage\|history\|notify-test`, `qsafe export cbom\|assets` |
 | `agent/` | Job building, Ed25519 identity, submission |
 | `agent/authz/` | Network-scan gate: enable flags, target lists, confirmation, audit log |
-| `agent/collectors/` | SSH, VPN (OpenVPN/WireGuard/strongSwan) and keystore collectors |
+| `agent/collectors/` | SSH (incl. PEM public keys), VPN (OpenVPN/WireGuard/strongSwan), keystore and OpenPGP keyring collectors |
 | `agent/guard/` | Central private-key guard every output passes through |
 | `agent/tools/` | Syft and CBOMkit-theia subprocess wrappers (docker fallback) |
 | `scanners/testssl/` | Runs testssl.sh as a separate unmodified process, parses `--jsonfile` |

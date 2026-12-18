@@ -422,6 +422,19 @@ func (b *Builder) AddFindings(fs []job.Finding) {
 			}
 			algRef := b.AddAlgorithm(alg, HintSignature, bits, occ, src)
 			b.AddKeyMaterial("public-key", algRef, bits, "OpenSSH", f.Params["fingerprint"], occ, src)
+		case "openpgp-public-key", "pem-public-key":
+			bits, _ := strconv.Atoi(f.Params["bits"])
+			alg := f.Algorithm
+			if c := f.Params["curve"]; c != "" {
+				alg += " " + c
+			}
+			format := "PEM"
+			if f.Type == "openpgp-public-key" {
+				format = "OpenPGP"
+				occ.AdditionalContext = strings.TrimSpace("OpenPGP " + f.Params["role"] + " key " + f.Params["user_id"])
+			}
+			algRef := b.AddAlgorithm(alg, publicKeyHint(f), bits, occ, src)
+			b.AddKeyMaterial("public-key", algRef, bits, format, f.Params["fingerprint"], occ, src)
 		case "vpn-openvpn":
 			algs := splitCSV(f.Params["algorithms"])
 			if len(algs) == 0 {
@@ -536,6 +549,17 @@ func (b *Builder) AddFindings(fs []job.Finding) {
 			b.AddKeyMaterial("other", "", 0, f.Params["keystore_type"], f.Path, occ, src)
 		}
 	}
+}
+
+func publicKeyHint(f job.Finding) string {
+	if f.Params["usage"] != "encryption" {
+		return HintSignature
+	}
+	switch f.Algorithm {
+	case "ECDH", "X25519", "X448":
+		return HintKeyAgree
+	}
+	return HintPKE
 }
 
 func splitCSV(s string) []string {
